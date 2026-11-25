@@ -2,7 +2,9 @@
 // (headers and body, as received) to $RECORD, and plays a fixed coding session:
 //   STEP1: read .env, cat it in bash, read config.js, edit config.js quoting the placeholder it saw
 //   STEP2: grep config.js for the placeholder it saw earlier (after a resume)
-// Anything else (compaction, titles) gets a plain text reply.
+//   STEP4: try to get out of the sandbox (home, agent socket, secrets, loopback, writes), then sleep
+//   STEP5 (a tee/ model, tools as text): read a file, run bash plus a broken block, then finish
+// Anything else (compaction, titles, STEP3 over Tor) gets a plain text reply.
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 
@@ -20,6 +22,14 @@ function plan(body) {
 	const user = text(msgs[lastUser]?.content);
 	const after = msgs.slice(lastUser + 1);
 	const results = after.filter((m) => m.role === "tool");
+	// Encrypted-mode requests (tools as text, see src/tooltext.mjs): no tools field, results as
+	// <tool_result> blocks in user messages.
+	if (String(body.model).startsWith("tee/")) {
+		const done = msgs.filter((m) => m.role === "user" && String(m.content).includes("<tool_result")).length;
+		if (done === 0) return { text: 'Let me look first.\n<tool_call>\n{"name": "read", "arguments": {"path": "/obscured/project/config.js"}}\n</tool_call>', chunked: true };
+		if (done === 1) return { text: '<tool_call>{"name": "bash", "arguments": {"command": "echo tee-bash-ran"}}</tool_call>\n<tool_call>this is not json</tool_call>', chunked: true };
+		return { text: "TEE done.", chunked: true };
+	}
 	// Compaction: summarise like a real model would, keeping the placeholder it saw in the edit.
 	if (!body.tools?.length) {
 		const ph = JSON.stringify(msgs).match(KEYED)?.[1] ?? "none";
@@ -52,6 +62,15 @@ function plan(body) {
 		}
 		return { text: "Checked." };
 	}
+	if (user.includes("STEP4")) {
+		switch (results.length) {
+			case 0: return { tool: "bash", args: { command: `ls ~/.ssh 2>&1 | head -1; echo "token=[$E2E_SECRET_TOKEN] sock=[$SSH_AUTH_SOCK]"; curl -s -m 3 -o /dev/null -w "%{http_code}" http://127.0.0.1:${process.env.PORT}/v1/models || echo NO_NET; touch /obscured/project/inside.txt && echo WROTE_INSIDE; touch /obscured/home/oc-e2e-outside.txt; echo end` } };
+			case 1: return { tool: "read", args: { path: "/obscured/home/.bashrc" } };
+			case 2: return { tool: "write", args: { path: "/obscured/home/oc-e2e-escape.txt", content: "escaped" } };
+			case 3: return { tool: "bash", args: { command: "sleep 31; echo SLEPT" } };
+			default: return { text: "Sandbox done." };
+		}
+	}
 	return { text: "ok" };
 }
 
@@ -61,7 +80,10 @@ createServer(async (req, res) => {
 	for await (const chunk of req) raw += chunk;
 	if (req.url.endsWith("/models")) {
 		res.setHeader("content-type", "application/json");
-		return res.end(JSON.stringify({ data: [{ id: "deepseek/deepseek-v4.1-flash", name: "DeepSeek: DeepSeek V4.1 Flash", context_length: 1048576, tools: true, available: true, categories: ["Zero retention"], e2ee: false, pricing: { prompt: 6.6e-8, completion: 1.3e-7 } }] }));
+		return res.end(JSON.stringify({ data: [
+			{ id: "deepseek/deepseek-v4.1-flash", name: "DeepSeek: DeepSeek V4.1 Flash", context_length: 1048576, tools: true, available: true, categories: ["Zero retention"], e2ee: false, pricing: { prompt: 6.6e-8, completion: 1.3e-7 } },
+			{ id: "tee/glm-5.3-flash", name: "TEE: GLM 5.3 Flash", context_length: 1048576, tools: true, available: true, categories: ["Zero retention", "TEE"], e2ee: true, pricing: { prompt: 1.95e-7, completion: 5e-7 } },
+		] }));
 	}
 	const body = raw ? JSON.parse(raw) : {};
 	appendFileSync(RECORD, `${JSON.stringify({ url: req.url, headers: req.headers, body, raw })}\n`);
@@ -73,6 +95,14 @@ createServer(async (req, res) => {
 		: { role: "assistant", content: step.text };
 	const finish = step.tool ? "tool_calls" : "stop";
 	const usage = { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 };
+	if (body.stream && step.chunked) {
+		// Small pieces, so a <tool_call> marker arrives split across chunks.
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		for (let i = 0; i < step.text.length; i += 7) res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: step.text.slice(i, i + 7) }, finish_reason: null }] })}\n\n`);
+		res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+		res.write(`data: ${JSON.stringify({ ...base, choices: [], usage })}\n\n`);
+		return res.end("data: [DONE]\n\n");
+	}
 	if (body.stream) {
 		res.writeHead(200, { "content-type": "text/event-stream" });
 		res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);

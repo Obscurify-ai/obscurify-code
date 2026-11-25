@@ -20,6 +20,13 @@
 import { readFileSync } from "node:fs";
 import init, { E2eeSession, newNonce, verifyAttestation, verifyTeeReply } from "../vendor/tee-verify/tee_verify.js";
 import { ToolTextParser, toTextMessages } from "./tooltext.mjs";
+import { isLoopback } from "./tor.mjs";
+
+// Tests only: send the translated request in plain text to a scripted model on loopback, with no
+// attestation, encryption or receipt, so the tool-text layer can be tested offline. Ignored for
+// any address that isn't loopback; the footer says NOT ENCRYPTED while it is set.
+const PLAINTEXT_TEST_URL = process.env.OBSCURIFY_TEE_PLAINTEXT_TEST_URL;
+export const plaintextTest = !!PLAINTEXT_TEST_URL && isLoopback(PLAINTEXT_TEST_URL);
 
 export const TEE_BASE = "https://tee.obscurify.invalid/v1";
 const HEX = /^[0-9a-f]+$/;
@@ -120,28 +127,39 @@ export function createTeeRoute({ origin, catalogue, onReport }) {
 			...(body.reasoning_effort ? { reasoning_effort: body.reasoning_effort } : catalogue.has(`${model}:thinking`) ? { reasoning_effort: "none" } : {}),
 		};
 
-		const att = await attest(model, auth);
-		const session = new E2eeSession();
-		const sealed = session.encryptRequest(att.key, JSON.stringify(plainRequest));
-		assertSealed(sealed.body);
-		const plain = new TextEncoder().encode(sealed.plain);
-
-		const res = await fetch(`${origin()}/v1/chat/completions`, {
-			method: "POST",
-			headers: { authorization: auth, "content-type": "application/json", "x-client-pub-key": session.publicKey(), "x-model-pub-key": att.key, "x-signing-algo": "ecdsa" },
-			body: sealed.body,
-			signal: init.signal,
-		});
+		let session;
+		let att;
+		let plain;
+		let res;
+		let receiptId;
+		if (plaintextTest) {
+			res = await fetch(`${PLAINTEXT_TEST_URL}/chat/completions`, { method: "POST", headers: { authorization: auth, "content-type": "application/json" }, body: JSON.stringify(plainRequest), signal: init.signal });
+		} else {
+			att = await attest(model, auth);
+			session = new E2eeSession();
+			const sealed = session.encryptRequest(att.key, JSON.stringify(plainRequest));
+			assertSealed(sealed.body);
+			plain = new TextEncoder().encode(sealed.plain);
+			res = await fetch(`${origin()}/v1/chat/completions`, {
+				method: "POST",
+				headers: { authorization: auth, "content-type": "application/json", "x-client-pub-key": session.publicKey(), "x-model-pub-key": att.key, "x-signing-algo": "ecdsa" },
+				body: sealed.body,
+				signal: init.signal,
+			});
+		}
 		if (!res.ok) {
-			session.free();
+			session?.free();
 			return new Response(await res.text(), { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } });
 		}
-		const route = res.headers.get("x-obscurify-tee-route");
-		const receiptId = res.headers.get("x-obscurify-tee-receipt");
-		if (route !== "e2ee" || !receiptId) {
-			session.free();
-			throw new Error(`TEE: the reply wasn't end-to-end encrypted (route ${route ?? "none"}, receipt ${receiptId ?? "none"}); stopping.`);
+		if (!plaintextTest) {
+			const route = res.headers.get("x-obscurify-tee-route");
+			receiptId = res.headers.get("x-obscurify-tee-receipt");
+			if (route !== "e2ee" || !receiptId) {
+				session.free();
+				throw new Error(`TEE: the reply wasn't end-to-end encrypted (route ${route ?? "none"}, receipt ${receiptId ?? "none"}); stopping.`);
+			}
 		}
+		const decrypt = (bytes) => (session ? session.decryptEvent(bytes) : bytes);
 
 		const parser = new ToolTextParser(tools);
 		const enc = new TextEncoder();
@@ -159,7 +177,7 @@ export function createTeeRoute({ origin, catalogue, onReport }) {
 				const handleEvent = (bytes) => {
 					const text = new TextDecoder().decode(bytes).trim();
 					if (!text || text.startsWith(":")) return; // keepalive
-					const dec = new TextDecoder().decode(session.decryptEvent(bytes));
+					const dec = new TextDecoder().decode(decrypt(bytes));
 					for (const line of dec.split("\n")) {
 						if (!line.startsWith("data:")) continue;
 						const data = line.slice(5).trim();
@@ -209,7 +227,8 @@ export function createTeeRoute({ origin, catalogue, onReport }) {
 				} catch (e) {
 					controller.error(e);
 				} finally {
-					session.free();
+					session?.free();
+					if (plaintextTest) return;
 					const total = rawParts.reduce((n, p) => n + p.length, 0);
 					const raw = new Uint8Array(total);
 					let o = 0;

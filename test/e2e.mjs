@@ -5,7 +5,7 @@
 // nothing but the model endpoint.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,7 @@ const excerpt = (s, needle) => {
 	const i = typeof needle === "string" ? s.indexOf(needle) : s.search(needle);
 	return s.slice(Math.max(0, i - 80), i + 40);
 };
+const r0sys = (r) => String(r.body.messages.find((m) => m.role === "system")?.content ?? "");
 const check = (ok, what) => {
 	console.log(`${ok ? "ok  " : "FAIL"} ${what}`);
 	if (!ok) failures.push(what);
@@ -108,8 +109,11 @@ const sharedSkills = join(homedir(), ".agents", "skills");
 const sharedSkillNames = existsSync(sharedSkills) ? readdirSync(sharedSkills).filter((d) => existsSync(join(sharedSkills, d, "SKILL.md"))) : [];
 
 /** Runs obscurify-code in RPC mode under strace, sends commands, returns events. */
-async function run(args, commands, traceFile) {
-	const child = spawn("strace", ["-f", "-qq", "-e", "trace=connect", "-o", traceFile, ...command, "--mode", "rpc", "--provider", "obscurify", "--model", "deepseek/deepseek-v4.1-flash", ...args], { cwd: project, env, stdio: ["pipe", "pipe", "pipe"] });
+async function run(args, commands, traceFile, opts = {}) {
+	const provider = opts.provider ?? "obscurify";
+	const model = opts.model ?? "deepseek/deepseek-v4.1-flash";
+	const child = spawn("strace", ["-f", "-qq", "-e", "trace=connect", "-o", traceFile, ...command, "--mode", "rpc", "--provider", provider, "--model", model, ...args], { cwd: project, env: { ...env, ...opts.env }, stdio: ["pipe", "pipe", "pipe"] });
+	let abortWhen;
 	const events = [];
 	let buf = "";
 	let stderr = "";
@@ -124,6 +128,11 @@ async function run(args, commands, traceFile) {
 			if (!line.trim()) continue;
 			const e = JSON.parse(line);
 			events.push(e);
+			if (abortWhen?.(e)) {
+				abortWhen = undefined;
+				e.abortSentAt = Date.now();
+				child.stdin.write(`${JSON.stringify({ id: "abort", type: "abort" })}\n`);
+			}
 			for (const w of [...waiters]) if (w.test(e)) (waiters.splice(waiters.indexOf(w), 1), w.resolve(e));
 		}
 	});
@@ -134,6 +143,8 @@ async function run(args, commands, traceFile) {
 		});
 	for (const [i, cmd] of commands.entries()) {
 		const id = `c${i}`;
+		abortWhen = cmd.abortWhen;
+		delete cmd.abortWhen;
 		const done = cmd.type === "prompt" ? waitFor((e) => e.type === "agent_settled") : waitFor((e) => e.type === "response" && e.id === id, 120000);
 		child.stdin.write(`${JSON.stringify({ id, ...cmd })}\n`);
 		const r = await done;
@@ -222,6 +233,101 @@ try {
 		const elsewhere = inet.filter((l) => !l.includes(`htons(${port})`));
 		check(elsewhere.length === 0, `${t.endsWith("1") ? "session 1" : "session 2"} connected only to the model endpoint${elsewhere.length ? `: ${elsewhere.slice(0, 3).join(" | ")}` : ""}`);
 	}
+	const firstNew = readFileSync(record, "utf8").trim().split("\n").length;
+
+	// Tor, offline: a stand-in SOCKS5 proxy records where each connection asks to go and hands
+	// it to the scripted model. With the real obscurify.ai base URL, everything must go through
+	// it, to the onion address, with no DNS lookup and no other connection.
+	const socksTargets = [];
+	const socks = createServer((c) => {
+		c.once("data", (hello) => {
+			c.write(Buffer.from([5, 0]));
+			c.once("data", (req) => {
+				const atyp = req[3];
+				let host;
+				let tport;
+				if (atyp === 3) {
+					const len = req[4];
+					host = req.subarray(5, 5 + len).toString();
+					tport = req.readUInt16BE(5 + len);
+				} else {
+					host = [...req.subarray(4, 8)].join(".");
+					tport = req.readUInt16BE(8);
+				}
+				socksTargets.push(`${host}:${tport}`);
+				const up = connect(port, "127.0.0.1", () => {
+					c.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
+					up.pipe(c);
+					c.pipe(up);
+				});
+				up.on("error", () => c.destroy());
+			});
+		});
+	});
+	const socksPort = await new Promise((r) => socks.listen(0, "127.0.0.1", () => r(socks.address().port)));
+	const torEnv = { OBSCURIFY_TOR: "1", OBSCURIFY_TOR_PROXY: `socks5://127.0.0.1:${socksPort}`, OBSCURIFY_BASE_URL: "https://obscurify.ai/v1" };
+	const tTor = join(root, "trace-tor");
+	const sTor = await run([], [{ type: "prompt", message: "STEP3 hello over Tor" }], tTor, { env: torEnv });
+	socks.close();
+	const torReqs = readFileSync(record, "utf8").trim().split("\n").slice(firstNew).map((l) => JSON.parse(l));
+	check(torReqs.some((r) => r.body?.messages && JSON.stringify(r.body).includes("STEP3")), `over Tor, the prompt reached the model (${torReqs.length} requests)`);
+	check(socksTargets.length > 0 && socksTargets.every((t) => t === "obscurizgk4wr5bg5fatq5tedqszcjrbgkot6qw7tnip74bakp6oztid.onion:80"), `every connection asked Tor for the onion address (${[...new Set(socksTargets)].join(", ")})`);
+	check(torReqs.every((r) => r.headers.host === "obscurizgk4wr5bg5fatq5tedqszcjrbgkot6qw7tnip74bakp6oztid.onion"), "requests arrived addressed to the onion host");
+	const torTrace = readFileSync(tTor, "utf8").split("\n").filter((l) => /sin6?_port/.test(l));
+	const notSocks = torTrace.filter((l) => !l.includes(`htons(${socksPort})`));
+	check(notSocks.length === 0, `with Tor on, the process connected only to the SOCKS proxy, no DNS${notSocks.length ? `: ${notSocks.slice(0, 2).join(" | ")}` : ""}`);
+	check(sTor.events.some((e) => e.type === "agent_settled"), "the Tor turn finished");
+
+	// The sandbox: the model's shell and file tools try to reach outside the project.
+	const before4 = readFileSync(record, "utf8").trim().split("\n").length;
+	const s4 = await run([], [{ type: "prompt", message: "STEP4 look around", abortWhen: (e) => e.type === "tool_execution_start" && e.toolName === "bash" && JSON.stringify(e.args ?? {}).includes("sleep 31") }], join(root, "trace-sandbox"), { env: { OBSCURIFY_SANDBOX: "1", E2E_SECRET_TOKEN: CANARY.envToken, SSH_AUTH_SOCK: "/tmp/fake-agent.sock" } });
+	const ends4 = s4.events.filter((e) => e.type === "tool_execution_end");
+	const out4 = (e) => JSON.stringify(e?.result ?? "");
+	const shell = out4(ends4[0]);
+	check(/No such file|cannot access/.test(shell) && shell.includes("token=[] sock=[]"), `in the sandbox, ~/.ssh, the secret env var and the agent socket are gone (${shell.slice(0, 160)})`);
+	check(shell.includes("NO_NET") || /000/.test(shell), "in the sandbox, the model's shell can't reach loopback services (network off)");
+	check(shell.includes("WROTE_INSIDE") && existsSync(join(project, "inside.txt")), "in the sandbox, the project is writable");
+	check(!existsSync(join(homedir(), "oc-e2e-outside.txt")), "in the sandbox, a write to home doesn't reach the real home");
+	check(ends4[1]?.isError && /outside this project/.test(out4(ends4[1])), `read of ~/.bashrc is fenced (${out4(ends4[1]).slice(0, 120)})`);
+	check(ends4[2]?.isError && !existsSync(join(homedir(), "oc-e2e-escape.txt")), "write into home is fenced and nothing was written");
+	const sleepStart = s4.events.find((e) => e.abortSentAt);
+	const sleepEnd = ends4.find((e) => JSON.stringify(e).includes("sleep 31") || e.toolName === "bash" && e !== ends4[0]);
+	check(!!sleepStart && !!sleepEnd && !JSON.stringify(sleepEnd.result ?? "").includes("SLEPT"), "aborting a long jailed command stops it");
+	const leftover = (() => {
+		try {
+			return execFileSync("pgrep", ["-f", "sleep 31"], { encoding: "utf8" }).trim();
+		} catch {
+			return "";
+		}
+	})();
+	check(!leftover, `no jailed process outlives the abort${leftover ? ` (pids ${leftover})` : ""}`);
+	const sandboxReqs = readFileSync(record, "utf8").trim().split("\n").slice(before4);
+	check(sandboxReqs.length >= 4, `the sandboxed turn talked to the model (${sandboxReqs.length} requests)`);
+
+	// Encrypted mode's tool-text layer, offline: tools travel as text, the reply comes back as
+	// ordinary tool calls. (Attestation, encryption and receipts are tested live, test/prod-smoke.sh.)
+	const before5 = readFileSync(record, "utf8").trim().split("\n").length;
+	const s5 = await run([], [{ type: "prompt", message: "STEP5 read config.js with the tee model" }], join(root, "trace-tee"), { provider: "obscurify-tee", model: "tee/glm-5.3-flash", env: { OBSCURIFY_TEE_PLAINTEXT_TEST_URL: `http://127.0.0.1:${port}/v1` } });
+	const teeReqs = readFileSync(record, "utf8").trim().split("\n").slice(before5).map((l) => JSON.parse(l)).filter((r) => String(r.body?.model).startsWith("tee/"));
+	const ends5 = s5.events.filter((e) => e.type === "tool_execution_end");
+	check(teeReqs.length === 3, `the tee model got 3 requests (${teeReqs.length})`);
+	check(teeReqs.every((r) => !("tools" in r.body) && r.body.messages.every((m) => Object.keys(m).sort().join() === "content,role" && typeof m.content === "string")), "every tee request has only role + text content, no tools field");
+	check(teeReqs[0] && r0sys(teeReqs[0]).includes("<tool_call>") && /"name":\s*"bash"/.test(r0sys(teeReqs[0])), "the tool list travels in the system text");
+	const names5 = ends5.map((e) => e.toolName).sort().join();
+	check(names5 === "bash,invalid_tool_call,read", `text tool calls became real ones: ${ends5.map((e) => `${e.toolName}${e.isError ? "!" : ""}`).join(", ")}`);
+	check(JSON.stringify(ends5.find((e) => e.toolName === "bash")?.result ?? "").includes("tee-bash-ran"), "the bash call from text ran");
+	check(teeReqs[1] && JSON.stringify(teeReqs[1].body).includes('<tool_result name=\\"read\\"'), "tool results go back as <tool_result> text");
+	const lastText = s5.events.filter((e) => e.type === "message_end" && e.message?.role === "assistant").map((e) => JSON.stringify(e.message.content)).pop() ?? "";
+	check(lastText.includes("TEE done."), "the final reply arrived as text");
+	const leakEv = s5.events.find((e) => e.type === "message_update" && e.message?.role === "assistant" && JSON.stringify(e.message.content).includes("<tool_call"));
+	check(!lastText.includes("<tool_call>") && !leakEv, `no <tool_call> markup leaks into what the user sees${leakEv ? `: ${JSON.stringify(leakEv.message.content).slice(0, 200)}` : ""}`);
+
+	// The new sessions' requests are as clean as the first ones.
+	const newReqs = readFileSync(record, "utf8").trim().split("\n").slice(firstNew).map((l) => JSON.parse(l));
+	const leakVals = [...Object.values(CANARY), project, root, homedir()];
+	const dirty = newReqs.filter((r) => leakVals.some((v) => r.raw.includes(v)));
+	check(dirty.length === 0, `Tor, sandbox and tee requests leak no canary (${newReqs.length} checked)`);
+
 	// Fail closed: break the firewall (its key file can't be read) and start a new session.
 	const keyFile = join(agentDir, "obscurify-code", "firewall.key");
 	renameSync(keyFile, `${keyFile}.bak`);

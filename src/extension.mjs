@@ -21,7 +21,7 @@ import { createFunding, METHODS } from "./fund.mjs";
 import { catalogue, ensureProxy, ORIGIN, PROXY_URL, privacyLabel, registerProviders, TOR_PROXY_URL } from "./providers.mjs";
 import { fence, jail, jailEnv, sandboxAvailable } from "./sandbox.mjs";
 import { agentDir, load, ownDir, save } from "./settings.mjs";
-import { createTeeRoute, TEE_BASE } from "./tee.mjs";
+import { createTeeRoute, plaintextTest, TEE_BASE } from "./tee.mjs";
 import { torCheck, torDispatcher, torListening } from "./tor.mjs";
 
 const WIRE_KEEP = 20;
@@ -169,6 +169,7 @@ export default function obscurify(pi) {
 
 	const teeLine = () => {
 		const s = tee.stats;
+		if (plaintextTest) return "TEST MODE: NOT ENCRYPTED";
 		if (tee.stopped()) return "ENCRYPTED MODE STOPPED (receipt failed)";
 		if (!s.attested) return "enclave checked before each request";
 		const release = s.lastRelease === "pass" ? "release approved" : "release NOT checked";
