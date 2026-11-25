@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// obscurify-code: pi, with Obscurify's providers and the repo firewall built in.
+// obscurify-code: pi with the obscurify-code extension built in (src/extension.mjs), its own
+// config directory, and pi's telemetry and version check off before pi starts. The same
+// extension also installs into a stock pi as a package; this launcher only adds what an
+// extension can't do: decide the environment before pi loads.
 // Everything else is pi: its commands, flags, sessions, skills, and every pi extension or package
 // (`obscurify-code install npm:<pkg>`, `-e ./ext.ts`, ~/.obscurify-code/agent/extensions/).
 
@@ -28,10 +31,6 @@ if (!existsSync(settingsFile)) {
 				defaultProvider: unlinkable ? "obscurify-private" : "obscurify",
 				defaultModel: DEFAULT_MODEL,
 				enableInstallTelemetry: false,
-				// Skills shared by every agent on this machine (~/.agents/skills) describe you and
-				// your setup, and their descriptions go into every system prompt. Not by default:
-				// remove this line to send them.
-				skills: [`!${join(homedir(), ".agents", "skills")}/**`],
 			},
 			null,
 			2,

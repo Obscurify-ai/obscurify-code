@@ -1,0 +1,1 @@
+tee-verify 7b28b3e from github.com/Obscurify-ai/tee-verify (GPL-3.0), the wasm-bindgen --target web build (pkg/). Rebuild with ./build-wasm.sh there and copy pkg/tee_verify.js and pkg/tee_verify_bg.wasm here.

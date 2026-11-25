@@ -1,0 +1,228 @@
+// Encrypted (TEE) mode: the `obscurify-tee` provider. Requests are encrypted on this machine to a
+// key that lives inside an Intel TDX enclave, after checking that enclave's attestation, so not
+// even Obscurify's server can read the prompt or the reply. Every reply's signed receipt is
+// checked afterwards.
+//
+// pi talks to this provider as to any OpenAI-compatible endpoint: the provider's base URL is a
+// marker the process edge hands to this module, which then, for every request,
+//   1. turns tools into text (tooltext.mjs: encrypted requests carry only role + content),
+//   2. asks the enclave for a fresh attestation bound to a new nonce and verifies it
+//      (tee-verify: nonce binding, Intel DCAP, measured gateway code, release approved on Base),
+//   3. encrypts every message to the attested key (secp256k1 ECDH, HKDF-SHA256, AES-256-GCM),
+//      and refuses to send anything that isn't fully encrypted,
+//   4. decrypts the reply stream and hands pi ordinary OpenAI chunks, tool calls included,
+//   5. fetches the reply's receipt and verifies it against the bytes sent and received.
+// A receipt that fails stops the encrypted route for the rest of the run.
+//
+// What stays visible to Obscurify: the model name, sizes, timing, token counts and the account
+// (encrypted requests need an account key, not an unlinkable session).
+
+import { readFileSync } from "node:fs";
+import init, { E2eeSession, newNonce, verifyAttestation, verifyTeeReply } from "../vendor/tee-verify/tee_verify.js";
+import { ToolTextParser, toTextMessages } from "./tooltext.mjs";
+
+export const TEE_BASE = "https://tee.obscurify.invalid/v1";
+const HEX = /^[0-9a-f]+$/;
+const MIN_SEALED_HEX = 2 * (65 + 12 + 16); // sender key, IV, GCM tag
+
+let wasm;
+const ready = () => (wasm ??= init({ module_or_path: readFileSync(new URL("../vendor/tee-verify/tee_verify_bg.wasm", import.meta.url)) }));
+
+/** Refuses a request that isn't fully encrypted (no silent downgrade to a plain TEE request). */
+export function assertSealed(bodyText) {
+	if (bodyText.includes("\\")) throw new Error("TEE: the sealed request has an escaped character; refusing to send it.");
+	const b = JSON.parse(bodyText);
+	for (const k of ["tools", "tool_choice", "functions", "function_call", "thread"]) {
+		if (k in b) throw new Error(`TEE: the sealed request still has "${k}"; refusing to send it.`);
+	}
+	if (!Array.isArray(b.messages) || !b.messages.length) throw new Error("TEE: no messages to send.");
+	for (const m of b.messages) {
+		const keys = Object.keys(m).sort().join(",");
+		if (keys !== "content,role") throw new Error(`TEE: a sealed message has fields other than role and content (${keys}); refusing to send it.`);
+		if (m.content !== null && !(typeof m.content === "string" && HEX.test(m.content) && m.content.length >= MIN_SEALED_HEX)) {
+			throw new Error("TEE: a message's content isn't encrypted; refusing to send it.");
+		}
+	}
+	return b;
+}
+
+/**
+ * @param o.origin () => "https://obscurify.ai"
+ * @param o.catalogue Map of model id -> info (for :thinking twins)
+ * @param o.onReport ({ kind: "attestation"|"receipt", ok, detail, model }) => void
+ */
+export function createTeeRoute({ origin, catalogue, onReport }) {
+	let stopped; // set when a receipt fails: no more encrypted requests this run
+	const stats = { attested: 0, receipts: 0, receiptsOk: 0, pending: 0, lastRelease: undefined };
+
+	async function attest(model, auth) {
+		const nonce = newNonce();
+		const r = await fetch(`${origin()}/v1/tee/attestation?model=${encodeURIComponent(model)}&nonce=${nonce}`, { headers: { authorization: auth }, signal: AbortSignal.timeout(120_000) });
+		const text = await r.text();
+		if (!r.ok) throw new Error(`TEE attestation for ${model}: HTTP ${r.status} ${text.slice(0, 200)}`);
+		const report = await verifyAttestation(text, nonce, `${origin()}/tee/pccs`, undefined);
+		const status = Object.fromEntries(report.checks.map((c) => [c.id, c.status]));
+		const failed = report.checks.filter((c) => c.status !== "pass" && !(c.id === "approved_release" && c.status === "unchecked"));
+		if (!report.verified || failed.length || !report.e2ee_public_key) {
+			throw new Error(`TEE attestation for ${model} did not verify: ${failed.map((c) => `${c.label ?? c.id}: ${c.detail ?? c.status}`).join("; ") || "no encryption key"}`);
+		}
+		stats.attested++;
+		stats.lastRelease = status.approved_release;
+		onReport?.({ kind: "attestation", ok: true, model, release: status.approved_release, tcb: report.tcb_status });
+		return { text, nonce, key: report.e2ee_public_key, release: status.approved_release };
+	}
+
+	async function checkReceipt({ receiptId, model, raw, plain, att, auth }) {
+		stats.pending++;
+		try {
+			let receipt;
+			for (let i = 0; i < 15; i++) {
+				const r = await fetch(`${origin()}/v1/tee/receipts/${encodeURIComponent(receiptId)}?model=${encodeURIComponent(model)}`, { headers: { authorization: auth } });
+				if (r.ok) {
+					receipt = await r.text();
+					break;
+				}
+				if (![404, 502, 503].includes(r.status)) throw new Error(`HTTP ${r.status}`);
+				await new Promise((ok) => setTimeout(ok, 2000));
+			}
+			if (!receipt) throw new Error("the receipt never appeared");
+			const rep = await verifyTeeReply(raw, receipt, att.text, att.nonce, `${origin()}/tee/pccs`, undefined, plain);
+			const bad = rep.checks.filter((c) => c.status !== "pass" && !(c.id === "approved_release" && c.status === "unchecked"));
+			stats.receipts++;
+			if (!rep.verified || bad.length) throw new Error(bad.map((c) => `${c.label ?? c.id}: ${c.detail ?? c.status}`).join("; ") || "not verified");
+			stats.receiptsOk++;
+			onReport?.({ kind: "receipt", ok: true, model, id: receiptId, checks: rep.checks.map((c) => `${c.id}=${c.status}`) });
+		} catch (e) {
+			stopped = `the receipt for ${receiptId} did not verify (${e.message})`;
+			onReport?.({ kind: "receipt", ok: false, model, id: receiptId, detail: e.message });
+		} finally {
+			stats.pending--;
+		}
+	}
+
+	async function handle(url, init, { parsed }) {
+		if (!url.startsWith(`${TEE_BASE}/chat/completions`)) return new Response('{"error":{"message":"not here"}}', { status: 404 });
+		if (stopped) throw new Error(`Encrypted mode is stopped for this run: ${stopped}. Restart obscurify-code to try again.`);
+		await ready();
+		const auth = init.headers.get("authorization");
+		if (!auth || /Bearer\s*$/.test(auth)) throw new Error("Encrypted (TEE) models need your Obscurify API key: /login or set OBSCURIFY_API_KEY.");
+		const body = parsed;
+		const model = body.model;
+		const tools = (body.tools ?? []).map((t) => t.function?.name ?? t.name);
+
+		const plainRequest = {
+			model,
+			messages: toTextMessages(body),
+			stream: true,
+			stream_options: { include_usage: true },
+			...(body.max_tokens || body.max_completion_tokens ? { max_tokens: body.max_tokens ?? body.max_completion_tokens } : {}),
+			// The server forwards encrypted bodies untouched, so it can't add this default itself.
+			...(body.reasoning_effort ? { reasoning_effort: body.reasoning_effort } : catalogue.has(`${model}:thinking`) ? { reasoning_effort: "none" } : {}),
+		};
+
+		const att = await attest(model, auth);
+		const session = new E2eeSession();
+		const sealed = session.encryptRequest(att.key, JSON.stringify(plainRequest));
+		assertSealed(sealed.body);
+		const plain = new TextEncoder().encode(sealed.plain);
+
+		const res = await fetch(`${origin()}/v1/chat/completions`, {
+			method: "POST",
+			headers: { authorization: auth, "content-type": "application/json", "x-client-pub-key": session.publicKey(), "x-model-pub-key": att.key, "x-signing-algo": "ecdsa" },
+			body: sealed.body,
+			signal: init.signal,
+		});
+		if (!res.ok) {
+			session.free();
+			return new Response(await res.text(), { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } });
+		}
+		const route = res.headers.get("x-obscurify-tee-route");
+		const receiptId = res.headers.get("x-obscurify-tee-receipt");
+		if (route !== "e2ee" || !receiptId) {
+			session.free();
+			throw new Error(`TEE: the reply wasn't end-to-end encrypted (route ${route ?? "none"}, receipt ${receiptId ?? "none"}); stopping.`);
+		}
+
+		const parser = new ToolTextParser(tools);
+		const enc = new TextEncoder();
+		const id = `chatcmpl-tee-${Date.now()}`;
+		const chunk = (delta, finish = null, extra = {}) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`;
+		const reader = res.body.getReader();
+		const rawParts = [];
+		let pending = new Uint8Array(0);
+		let usage;
+		let finish = "stop";
+
+		const stream = new ReadableStream({
+			async start(controller) {
+				const send = (s) => controller.enqueue(enc.encode(s));
+				const handleEvent = (bytes) => {
+					const text = new TextDecoder().decode(bytes).trim();
+					if (!text || text.startsWith(":")) return; // keepalive
+					const dec = new TextDecoder().decode(session.decryptEvent(bytes));
+					for (const line of dec.split("\n")) {
+						if (!line.startsWith("data:")) continue;
+						const data = line.slice(5).trim();
+						if (data === "[DONE]") continue;
+						const ev = JSON.parse(data);
+						if (ev.usage) usage = ev.usage;
+						const c = ev.choices?.[0];
+						if (!c) continue;
+						const reasoning = c.delta?.reasoning_content ?? c.delta?.reasoning;
+						if (reasoning) send(chunk({ reasoning_content: reasoning }));
+						if (c.delta?.content) {
+							const shown = parser.push(c.delta.content);
+							if (shown) send(chunk({ content: shown }));
+						}
+						if (c.finish_reason) finish = c.finish_reason;
+					}
+				};
+				try {
+					send(chunk({ role: "assistant", content: "" }));
+					for (;;) {
+						const { value, done } = await reader.read();
+						if (done) break;
+						rawParts.push(value);
+						const joined = new Uint8Array(pending.length + value.length);
+						joined.set(pending);
+						joined.set(value, pending.length);
+						let start = 0;
+						for (let i = 0; i + 1 < joined.length; i++) {
+							if (joined[i] === 10 && joined[i + 1] === 10) {
+								handleEvent(joined.slice(start, i + 2));
+								start = i + 2;
+								i++;
+							}
+						}
+						pending = joined.slice(start);
+					}
+					if (pending.length) handleEvent(pending);
+					const { text, calls } = parser.end();
+					if (text) send(chunk({ content: text }));
+					calls.forEach((c, i) => {
+						send(chunk({ tool_calls: [{ index: i, id: `call_tee_${Date.now()}_${i}`, type: "function", function: { name: c.name, arguments: JSON.stringify(c.arguments ?? {}) } }] }));
+					});
+					send(chunk({}, calls.length ? "tool_calls" : finish === "tool_calls" ? "stop" : finish));
+					if (usage) send(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model, choices: [], usage })}\n\n`);
+					send("data: [DONE]\n\n");
+					controller.close();
+				} catch (e) {
+					controller.error(e);
+				} finally {
+					session.free();
+					const total = rawParts.reduce((n, p) => n + p.length, 0);
+					const raw = new Uint8Array(total);
+					let o = 0;
+					for (const p of rawParts) {
+						raw.set(p, o);
+						o += p.length;
+					}
+					checkReceipt({ receiptId, model, raw, plain, att, auth });
+				}
+			},
+		});
+		return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+	}
+
+	return { prefix: TEE_BASE, handle, stats, stopped: () => stopped };
+}

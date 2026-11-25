@@ -4,9 +4,14 @@
 // which account a chat came from or link it to your other chats).
 
 import { spawn } from "node:child_process";
+import { join } from "node:path";
+import { TEE_BASE } from "./tee.mjs";
+import { ONION_ORIGIN, TOR_PROXY_PORT } from "./tor.mjs";
 
 export const BASE_URL = (process.env.OBSCURIFY_BASE_URL ?? "https://obscurify.ai/v1").replace(/\/+$/, "");
 export const PROXY_URL = (process.env.UNLINKABLE_URL ?? "http://127.0.0.1:8899").replace(/\/+$/, "");
+export const TOR_PROXY_URL = `http://127.0.0.1:${TOR_PROXY_PORT}`;
+export const ORIGIN = new URL(BASE_URL).origin;
 export const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash";
 
 // Request fields checked against the live API: `reasoning_effort` and `max_tokens`, no `store`
@@ -40,14 +45,13 @@ const KNOWN = {
 /** id -> { categories, e2ee } from the live catalogue, for the privacy line in the footer. */
 export const catalogue = new Map(Object.entries(KNOWN).map(([id, k]) => [id, { categories: k.categories ?? [], e2ee: !!k.e2ee }]));
 
-let live; // one /v1/models fetch shared by both providers
-async function fetchModels(signal) {
+let live; // one /v1/models fetch shared by every provider
+async function fetchCatalogue(signal) {
 	live ??= fetch(`${BASE_URL}/models`, { signal }).then(async (r) => {
 		if (!r.ok) throw new Error(`${BASE_URL}/models returned HTTP ${r.status}`);
 		const { data } = await r.json();
 		for (const m of data) catalogue.set(m.id, { categories: m.categories ?? [], e2ee: !!m.e2ee });
-		// A coding agent needs tool calls for read, edit, write and bash.
-		return data.filter((m) => m.tools && m.available !== false).map(fromApi);
+		return data.filter((m) => m.available !== false);
 	});
 	try {
 		return await live;
@@ -57,42 +61,57 @@ async function fetchModels(signal) {
 	}
 }
 
-function provider(name, baseUrl, label) {
+// A coding agent needs tool calls for read, edit, write and bash.
+const fetchModels = async (signal) => (await fetchCatalogue(signal)).filter((m) => m.tools).map(fromApi);
+// Encrypted models: tools travel as text (tooltext.mjs), so every e2ee model qualifies; text only.
+const fetchTeeModels = async (signal) => (await fetchCatalogue(signal)).filter((m) => m.e2ee).map((m) => ({ ...fromApi({ ...m, images: false }), reasoning: false, thinkingLevelMap: undefined }));
+
+function provider(baseUrl, label, refresh = fetchModels, models = Object.entries(KNOWN).map(([id, k]) => toModel(id, k, k.context, k.price))) {
 	return {
 		name: label,
 		baseUrl,
 		api: "openai-completions",
 		apiKey: "$OBSCURIFY_API_KEY",
-		models: Object.entries(KNOWN).map(([id, k]) => toModel(id, k, k.context, k.price)),
-		refreshModels: (context) => fetchModels(context.signal),
+		models,
+		refreshModels: (context) => refresh(context.signal),
 	};
 }
 
 export function registerProviders(pi) {
-	pi.registerProvider("obscurify", provider("obscurify", BASE_URL, "Obscurify.ai"));
-	pi.registerProvider("obscurify-private", provider("obscurify-private", `${PROXY_URL}/v1`, "Obscurify (unlinkable)"));
+	pi.registerProvider("obscurify", provider(BASE_URL, "Obscurify.ai"));
+	pi.registerProvider("obscurify-private", provider(`${PROXY_URL}/v1`, "Obscurify (unlinkable)"));
+	const tee = { name: "GLM 5.3 Flash (TEE)", context: 1048576, price: [0.195, 0.5] };
+	pi.registerProvider("obscurify-tee", provider(TEE_BASE, "Obscurify (encrypted, TEE)", fetchTeeModels, [{ ...toModel("tee/glm-5.3-flash", tee, tee.context, tee.price), reasoning: false, thinkingLevelMap: undefined }]));
 }
 
-const proxyUp = () => fetch(`${PROXY_URL}/_unlinkable/status`, { signal: AbortSignal.timeout(1500) }).then((r) => r.ok, () => false);
+const proxyUp = (url) => fetch(`${url}/_unlinkable/status`, { signal: AbortSignal.timeout(1500) }).then((r) => r.ok, () => false);
 
 /**
  * Starts `unlinkable-inference serve` if it isn't running. It keeps running after we exit, so
  * sessions close on their own when quiet instead of all at once when you quit (which would tie
- * them together in time).
+ * them together in time). With Tor, a second instance on its own port talks to the onion address
+ * through Tor and keeps its own wallet (never the direct one's: two processes, one file).
  */
-export async function ensureProxy(apiKey) {
-	if (await proxyUp()) return "running";
+export async function ensureProxy(apiKey, { tor, socks, walletDir } = {}) {
+	const url = tor ? TOR_PROXY_URL : PROXY_URL;
+	if (await proxyUp(url)) return "running";
 	const bin = process.env.UNLINKABLE_BIN ?? "unlinkable-inference";
 	const env = { ...process.env, ...(apiKey && { OBSCURIFY_API_KEY: apiKey }) };
+	const args = ["serve"];
+	if (tor) {
+		const proxy = socks.replace(/^socks5:/, "socks5h:");
+		Object.assign(env, { ALL_PROXY: proxy, HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: "" });
+		args.push("--listen", `127.0.0.1:${TOR_PROXY_PORT}`, "--server", ONION_ORIGIN, "--wallet", join(walletDir, "tor-wallet.json"));
+	}
 	const ok = await new Promise((resolve) => {
-		const child = spawn(bin, ["serve"], { detached: true, stdio: "ignore", env });
+		const child = spawn(bin, args, { detached: true, stdio: "ignore", env });
 		child.on("error", () => resolve(false));
 		child.on("spawn", () => resolve(true));
 		child.unref();
 	});
 	if (!ok) return "missing";
 	for (let i = 0; i < 20; i++) {
-		if (await proxyUp()) return "started";
+		if (await proxyUp(url)) return "started";
 		await new Promise((r) => setTimeout(r, 250));
 	}
 	return "unreachable";
@@ -137,10 +156,12 @@ function thinkingLevels(effort) {
 /** The privacy line for a model: how the request travels and what the model's route promises. */
 export function privacyLabel(model) {
 	if (!model) return "no model";
-	const route = model.provider === "obscurify-private" ? "unlinkable" : model.provider === "obscurify" ? "account key" : `${model.provider} (not Obscurify)`;
+	const route = model.provider === "obscurify-private" ? "unlinkable" : model.provider === "obscurify" ? "account key" : model.provider === "obscurify-tee" ? "encrypted to enclave (account key)" : `${model.provider} (not Obscurify)`;
 	const info = catalogue.get(model.id);
 	const bits = [route];
-	if (info?.e2ee) bits.push("TEE host (not verified here)");
+	if (model.provider === "obscurify-tee") {
+		// The TEE layer's own line (attestation and receipts) is added by the extension.
+	} else if (info?.e2ee) bits.push("TEE host, sent unencrypted (use obscurify-tee to encrypt)");
 	else if (info?.categories.includes("Zero retention")) bits.push("zero retention");
 	else if (model.provider.startsWith("obscurify")) bits.push("provider's own retention");
 	if (/uncensored|abliterat|heretic/.test(model.id)) bits.push("uncensored");

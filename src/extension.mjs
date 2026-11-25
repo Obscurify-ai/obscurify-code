@@ -1,29 +1,38 @@
-// The Obscurify layer over pi, loaded as one inline extension after every other extension, so the
-// firewall and the wire log see the request exactly as it leaves. The providers live in the same
-// extension: if the firewall can't load, neither can the Obscurify models.
+// obscurify-code as a pi extension: install it into any pi (`pi install git:github.com/Obscurify-ai/obscurify-code`)
+// or run the `obscurify-code` launcher, which is pi with this extension built in and its own config.
+//
+//   providers  obscurify (account key), obscurify-private (unlinkable sessions),
+//              obscurify-tee (encrypted to an attested enclave, tools as text)
+//   firewall   paths, identity and secrets replaced before anything leaves; tool calls translated back
+//   edge       every fetch: fingerprint headers stripped, second redaction pass, Tor, pi's phone-home blocked
+//   context    skills and AGENTS.md files that describe you, not the project, stay home
+//   sandbox    the model's shell in a bubblewrap jail, file tools fenced to the project
+//   /tor /fund /sandbox /privacy /wire
 
 import { execFileSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
+import { createBashToolDefinition, getPackageDir } from "@earendil-works/pi-coding-agent";
 import { edge, installEdge } from "./edge.mjs";
 import { Firewall, knownSecrets } from "./firewall.mjs";
-import { DEFAULT_MODEL, ensureProxy, privacyLabel, registerProviders } from "./providers.mjs";
+import { createFunding, METHODS } from "./fund.mjs";
+import { catalogue, ensureProxy, ORIGIN, PROXY_URL, privacyLabel, registerProviders, TOR_PROXY_URL } from "./providers.mjs";
+import { fence, jail, jailEnv, sandboxAvailable } from "./sandbox.mjs";
+import { agentDir, load, ownDir, save } from "./settings.mjs";
+import { createTeeRoute, TEE_BASE } from "./tee.mjs";
+import { torCheck, torDispatcher, torListening } from "./tor.mjs";
 
-const AGENT_DIR = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".obscurify-code", "agent");
-const FIREWALL_ON = !/^(0|off|false|no)$/i.test(process.env.OBSCURIFY_CODE_FIREWALL ?? "");
 const WIRE_KEEP = 20;
 
-// Headers that describe the machine or the client rather than the request. The OpenAI SDK's
-// x-stainless-* set alone sends OS, architecture and runtime version.
+// Headers that describe the machine or the client rather than the request.
 const DROP_HEADER = /^(x-stainless-|x-title$|x-[a-z]+-title$|http-referer$|referer$|x-session-id$|session_id$|x-client-|originator$|x-request-source$|x-device|x-machine|x-pi-)/i;
 
 function installKey() {
-	const dir = join(AGENT_DIR, "obscurify-code");
-	const file = join(dir, "firewall.key");
+	const file = join(ownDir(), "firewall.key");
 	if (!existsSync(file)) {
-		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		mkdirSync(ownDir(), { recursive: true, mode: 0o700 });
 		writeFileSync(file, randomBytes(32).toString("hex"), { mode: 0o600 });
 		chmodSync(file, 0o600);
 	}
@@ -76,13 +85,67 @@ function buildFirewall(cwd, sessionId) {
 	});
 }
 
+const inside = (root, p) => {
+	const r = relative(root, p);
+	return r === "" || (!r.startsWith("..") && !isAbsolute(r));
+};
+
+/** A skill or context file that describes the user, not the project. */
+function personal(path, projectRoot) {
+	if (!path || inside(projectRoot, path)) return false;
+	const dir = agentDir();
+	// Skills that come with installed pi packages are the package's, not yours.
+	if (inside(join(dir, "npm"), path) || inside(join(dir, "git"), path)) return false;
+	return true;
+}
+
 export default function obscurify(pi) {
-	edge.required = FIREWALL_ON;
+	// One copy per process: the launcher's built-in copy and an installed package would both
+	// register the providers, the bash tool and the hooks.
+	const me = import.meta.url;
+	if (globalThis.__obscurifyOwner && globalThis.__obscurifyOwner !== me) {
+		pi.on("session_start", (_e, ctx) => ctx.hasUI && ctx.ui.notify(`obscurify-code is loaded twice; this copy stays off (${me}).`, "warning"));
+		return;
+	}
+	globalThis.__obscurifyOwner = me;
+
+	const S = load();
+	// Flags are only readable from session_start, but Tor must be decided before the first request.
+	if (process.argv.includes("--tor")) S.tor = true;
+	if (process.argv.includes("--no-sandbox")) S.sandbox = false;
+	pi.registerFlag("tor", { description: "obscurify-code: send everything through Tor (127.0.0.1:9050) this run", type: "boolean", default: false });
+	pi.registerFlag("no-sandbox", { description: "obscurify-code: run the model's shell commands without the sandbox this run", type: "boolean", default: false });
+
+	edge.required = S.firewall;
+	installEdge();
+
+	const applyTor = () => {
+		edge.tor = S.tor ? { dispatcher: torDispatcher(S.torProxy), rewrite: (url) => (url.startsWith(PROXY_URL) ? TOR_PROXY_URL + url.slice(PROXY_URL.length) : url) } : undefined;
+	};
+	applyTor();
+
 	registerProviders(pi);
+
+	let uiCtx; // the latest context with a UI, for reports that arrive between events
+	const notify = (msg, level = "info") => uiCtx?.hasUI && uiCtx.ui.notify(msg, level);
+	const tee = createTeeRoute({
+		origin: () => ORIGIN,
+		catalogue,
+		onReport: (r) => {
+			if (r.kind === "receipt" && !r.ok) notify(`Encrypted mode stopped: the receipt for ${r.id} did not verify (${r.detail}). Nothing more is sent encrypted this run.`, "error");
+			if (uiCtx) status(uiCtx);
+		},
+	});
+	edge.routes = edge.routes.filter((r) => r.prefix !== TEE_BASE).concat(tee);
+
+	const funding = createFunding({
+		origin: () => ORIGIN,
+		apiKey: async () => uiCtx?.modelRegistry.getApiKeyForProvider("obscurify").catch(() => undefined),
+		notify,
+	});
 
 	let fw;
 	let fwSession;
-	/** last requests as sent: { at, provider, model, headers, payload } */
 	const wire = [];
 
 	const firewall = (ctx) => {
@@ -94,67 +157,111 @@ export default function obscurify(pi) {
 			fwSession = `${id}:${ctx.cwd}`;
 		}
 		const f = fw;
-		if (FIREWALL_ON) edge.redact = (body) => f.redactPayload(body);
+		if (S.firewall) edge.redact = (body) => f.redactPayload(body);
 		return fw;
 	};
 
+	const sandboxState = () => {
+		if (!S.sandbox) return "sandbox off";
+		if (!sandboxAvailable()) return S.sandboxExplicit ? "sandbox unavailable: bash refused" : "NO SANDBOX (needs bubblewrap)";
+		return `sandbox${S.sandboxNetwork && !S.tor ? " (network on)" : ""}`;
+	};
+
+	const teeLine = () => {
+		const s = tee.stats;
+		if (tee.stopped()) return "ENCRYPTED MODE STOPPED (receipt failed)";
+		if (!s.attested) return "enclave checked before each request";
+		const release = s.lastRelease === "pass" ? "release approved" : "release NOT checked";
+		return `enclave verified (${release}) · receipts ${s.receiptsOk}/${s.receipts}${s.pending ? ` +${s.pending} checking` : ""}`;
+	};
+
 	const status = (ctx) => {
+		uiCtx = ctx.hasUI ? ctx : uiCtx;
 		if (!ctx.hasUI) return;
 		const hidden = fw ? [...fw.hidden.values()].reduce((a, b) => a + b, 0) : 0;
-		const shield = FIREWALL_ON ? `firewall on${hidden ? ` (${hidden} hidden)` : ""}` : "FIREWALL OFF";
-		ctx.ui.setStatus("obscurify", `${privacyLabel(ctx.model)} · ${shield}`);
+		const shield = S.firewall ? `firewall${hidden ? ` (${hidden} hidden)` : ""}` : "FIREWALL OFF";
+		const bits = [privacyLabel(ctx.model)];
+		if (ctx.model?.provider === "obscurify-tee") bits.push(teeLine());
+		bits.push(shield, sandboxState());
+		if (S.tor) bits.push("Tor");
+		ctx.ui.setStatus("obscurify", bits.join(" · "));
 	};
 
 	const startProxy = async (ctx) => {
 		if (ctx.model?.provider !== "obscurify-private") return;
 		const key = await ctx.modelRegistry.getApiKeyForProvider("obscurify-private").catch(() => undefined);
-		const state = await ensureProxy(key);
-		if (state === "missing" && ctx.hasUI) {
-			ctx.ui.notify("Unlinkable sessions need the local proxy: cargo install unlinkable-inference-cli (or pick the plain `obscurify` provider with /model).", "warning");
-		} else if (state === "unreachable" && ctx.hasUI) {
-			ctx.ui.notify("unlinkable-inference started but isn't answering on its port yet.", "warning");
-		}
+		const state = await ensureProxy(key, { tor: S.tor, socks: S.torProxy, walletDir: ownDir() });
+		if (state === "missing") notify("Unlinkable sessions need the local proxy: cargo install unlinkable-inference-cli (or pick the plain `obscurify` provider with /model).", "warning");
+		else if (state === "unreachable") notify("unlinkable-inference started but isn't answering on its port yet.", "warning");
+		else if (state === "started" && S.tor) notify("Started the unlinkable proxy behind Tor. It has its own wallet (separate from the direct one), topped up from your account over Tor.", "info");
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
+		uiCtx = ctx.hasUI ? ctx : uiCtx;
 		try {
 			firewall(ctx);
 		} catch (e) {
-			ctx.ui.notify(`obscurify-code: the firewall failed to start, so model requests are blocked: ${e.message}`, "error");
+			notify(`obscurify-code: the firewall failed to start, so model requests are blocked: ${e.message}`, "error");
 		}
+		if (pi.getFlag("tor") && !S.tor) {
+			S.tor = true;
+			applyTor();
+		}
+		if (pi.getFlag("no-sandbox")) S.sandbox = false;
 		if (ctx.hasUI) ctx.ui.setTitle?.("obscurify-code");
 		status(ctx);
+		if (S.tor && !(await torListening(S.torProxy))) notify(`Tor is on but nothing answers at ${S.torProxy}, so nothing will go out until it does. Start Tor, or /tor off.`, "warning");
+		if (S.sandbox && !sandboxAvailable()) {
+			notify(S.sandboxExplicit ? "The sandbox needs bubblewrap (bwrap), which isn't here, so the model's shell commands are refused. Install it, or /sandbox off." : "No sandbox: bubblewrap (bwrap) isn't installed, so the model's shell commands run with your full access. Install it to jail them.", "warning");
+		}
 		await startProxy(ctx);
 		if (ctx.hasUI && ctx.model?.provider?.startsWith("obscurify")) {
 			const key = await ctx.modelRegistry.getApiKeyForProvider(ctx.model.provider).catch(() => undefined);
-			if (!key) ctx.ui.notify("No Obscurify API key yet. Make an account with `npx -y @obscurify/cli signup` (no email), then /login or set OBSCURIFY_API_KEY.", "warning");
+			if (!key) notify("No Obscurify API key yet. Make an account with `npx -y @obscurify/cli signup` (no email), then /login or set OBSCURIFY_API_KEY. Or pay privately first: /fund.", "warning");
 		}
+		funding.resume().catch((e) => notify(`Funding: ${e.message}`, "error"));
 	});
+
+	pi.on("session_shutdown", () => funding.stop());
 
 	pi.on("model_select", async (_event, ctx) => {
 		status(ctx);
 		await startProxy(ctx);
 	});
 
-	// pi's own headers: drop the ones that describe this machine or client. Headers a provider SDK
-	// adds later are stripped at the process edge (edge.mjs), which also reports what really went.
+	// Personal context stays home: drop skills and context files that live outside the project
+	// (except those that come with installed pi packages) from the system prompt.
+	pi.on("before_agent_start", (event, ctx) => {
+		if (S.shareContext) return;
+		const o = event.systemPromptOptions;
+		if (!o) return;
+		const root = git(ctx.cwd, "rev-parse", "--show-toplevel") || ctx.cwd;
+		if (Array.isArray(o.skills)) {
+			const keep = o.skills.filter((s) => !personal(s.filePath, root));
+			o.skills.splice(0, o.skills.length, ...keep);
+		}
+		if (Array.isArray(o.contextFiles)) {
+			const keep = o.contextFiles.filter((c) => !personal(c.path, root));
+			o.contextFiles.splice(0, o.contextFiles.length, ...keep);
+		}
+	});
+
 	pi.on("before_provider_headers", (event) => {
 		for (const name of Object.keys(event.headers)) {
 			if (DROP_HEADER.test(name)) event.headers[name] = null;
 		}
 	});
 
-	// /wire: each model request exactly as it left the process (after both redaction passes).
+	// /wire: each model request exactly as it left the process (after both redaction passes;
+	// for encrypted models, the sealed request).
 	edge.listener = ({ url, headers, body }) => {
 		const shown = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, /^(authorization|x-api-key)$/i.test(k) ? `${v.slice(0, 14)}… (cut here, sent in full)` : v]));
 		wire.push({ at: new Date().toISOString(), url, headers: shown, body });
 		if (wire.length > WIRE_KEEP) wire.shift();
 	};
 
-	// Redaction pass 1, pi's payload hook (runs after every other extension's). Pass 2 is the
-	// process edge, for model calls pi doesn't route through this hook (compaction summaries).
 	pi.on("before_provider_request", (event, ctx) => {
-		if (!FIREWALL_ON) return event.payload;
+		if (!S.firewall) return event.payload;
 		const f = firewall(ctx); // throws if it can't be built: pi then fails the request
 		status(ctx);
 		return f.redactPayload(event.payload);
@@ -164,14 +271,18 @@ export default function obscurify(pi) {
 		firewall(ctx); // compaction calls skip the payload hook; make sure the edge has this session's firewall
 	});
 
-	// The way back: placeholders and stand-in paths in tool calls become real before they run.
+	// The way back, then the fence: placeholders and stand-in paths in tool calls become real,
+	// and with the sandbox on, file tools may only touch the project.
 	pi.on("tool_call", (event, ctx) => {
-		if (FIREWALL_ON) firewall(ctx).rehydrateInput(event.input);
+		if (S.firewall) firewall(ctx).rehydrateInput(event.input);
+		if (S.sandbox && sandboxAvailable()) {
+			const why = fence(event.toolName, event.input, { cwd: ctx.cwd, readRoots: [getPackageDir(), join(agentDir(), "npm"), join(agentDir(), "git")] });
+			if (why) return { block: true, reason: why };
+		}
 	});
 
-	// A .env file read mid-session: remember its values so they're hidden everywhere they reappear.
 	pi.on("tool_result", (event, ctx) => {
-		if (!FIREWALL_ON || event.toolName !== "read") return;
+		if (!S.firewall || event.toolName !== "read") return;
 		const path = String(event.input?.path ?? "");
 		if (!/^\.env(\.|$)|\.env$/.test(basename(path))) return;
 		const text = (event.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
@@ -185,6 +296,20 @@ export default function obscurify(pi) {
 		}
 	});
 
+	// The model's shell, in the jail. pi's own bash tool with a spawn hook, so output, limits,
+	// aborts and rendering stay pi's.
+	const spawnHook = (c) => {
+		if (!S.sandbox) return c;
+		if (!sandboxAvailable()) {
+			if (S.sandboxExplicit) throw new Error("The sandbox is on but bubblewrap (bwrap) isn't installed, so this command was not run. Install bubblewrap, or the user can turn the sandbox off with /sandbox off.");
+			return c;
+		}
+		const network = S.sandboxNetwork && !S.tor; // the model's shell doesn't go through Tor
+		return { command: jail(c.command, { cwd: c.cwd, network, cacheDir: join(ownDir(), "sandbox-cache") }), cwd: c.cwd, env: jailEnv(c.env) };
+	};
+	const bash = createBashToolDefinition(process.cwd(), { spawnHook });
+	pi.registerTool({ ...bash, execute: (id, params, signal, onUpdate, ctx) => createBashToolDefinition(ctx.cwd, { spawnHook }).execute(id, params, signal, onUpdate, ctx) });
+
 	pi.registerCommand("wire", {
 		description: "Show exactly what the last request sent (headers and body, after the firewall)",
 		handler: async (args, ctx) => {
@@ -193,7 +318,8 @@ export default function obscurify(pi) {
 			if (!entries.length) return ctx.ui.notify("Nothing sent yet in this session.", "info");
 			const text = entries.map((e) => JSON.stringify(e, null, 2)).join("\n\n");
 			if (args.trim().startsWith("save")) {
-				const file = join(AGENT_DIR, "obscurify-code", `wire-${Date.now()}.json`);
+				const file = join(ownDir(), `wire-${Date.now()}.json`);
+				mkdirSync(ownDir(), { recursive: true, mode: 0o700 });
 				writeFileSync(file, text, { mode: 0o600 });
 				return ctx.ui.notify(`Saved to ${file}`, "info");
 			}
@@ -202,38 +328,122 @@ export default function obscurify(pi) {
 		},
 	});
 
-	pi.registerCommand("privacy", {
-		description: "What the provider sees: route, retention, and what the firewall is hiding",
-		handler: async (_args, ctx) => {
-			const f = firewall(ctx);
-			const hidden = [...f.hidden.entries()].map(([k, v]) => `  ${k}: ${v}`).join("\n") || "  nothing yet";
-			// Text pi puts in every system prompt. The firewall hides paths and secrets in it, not
-			// what it says, so a personal AGENTS.md or skill describes you to the provider.
-			let context = "";
-			try {
-				const o = ctx.getSystemPromptOptions?.() ?? {};
-				const files = (o.contextFiles ?? []).map((c) => c.path ?? c);
-				const skills = (o.skills ?? []).map((s) => s.filePath ?? s.path ?? s.name);
-				context = [`Sent with every request (paths shown real here):`, ...files.map((p) => `  context: ${p}`), ...skills.map((p) => `  skill: ${p}`)].join("\n");
-				if (!files.length && !skills.length) context = "No context files or skills are sent.";
-			} catch {
-				context = "Couldn't list the context files and skills sent with each request; check /wire.";
+	pi.registerCommand("tor", {
+		description: "Tor: on | off | check (send everything through Tor; Obscurify over its onion address)",
+		getArgumentCompletions: (p) => ["on", "off", "check"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
+		handler: async (args, ctx) => {
+			const a = args.trim();
+			if (a === "on" || a === "off") {
+				S.tor = a === "on";
+				save({ tor: S.tor });
+				applyTor();
+				status(ctx);
+				await startProxy(ctx);
+				if (!S.tor) return ctx.ui.notify("Tor off: requests go out directly again.", "info");
+				const up = await torListening(S.torProxy);
+				return ctx.ui.notify(
+					[
+						"Tor on: every request now goes through Tor, and Obscurify over its onion address.",
+						up ? `Tor answers at ${S.torProxy}.` : `Nothing answers at ${S.torProxy} yet, so nothing goes out until Tor runs.`,
+						"The model's shell commands don't go through Tor, so the sandbox runs them without network while Tor is on.",
+						"Unlinkable sessions use a separate proxy behind Tor, with its own wallet.",
+					].join("\n"),
+					up ? "info" : "warning",
+				);
 			}
-			if (!context) context = "Couldn't list the context files and skills sent with each request; check /wire.";
+			if (a === "check") {
+				ctx.ui.notify("Asking check.torproject.org…", "info");
+				const r = await torCheck();
+				return ctx.ui.notify(r.IsTor ? `Requests leave through Tor (exit ${r.IP}).` : `Requests do NOT leave through Tor${r.error ? `: ${r.error}` : ` (seen as ${r.IP})`}.`, r.IsTor ? "info" : "warning");
+			}
+			ctx.ui.notify(`Tor is ${S.tor ? "on" : "off"} (${S.torProxy}). /tor on, /tor off, /tor check.`, "info");
+		},
+	});
+
+	pi.registerCommand("sandbox", {
+		description: "Sandbox for the model's shell and file tools: on | off | net on | net off",
+		getArgumentCompletions: (p) => ["on", "off", "net on", "net off"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
+		handler: async (args, ctx) => {
+			const a = args.trim();
+			if (a === "on" || a === "off") {
+				S.sandbox = a === "on";
+				S.sandboxExplicit = S.sandbox;
+				save({ sandbox: S.sandbox });
+			} else if (a === "net on" || a === "net off") {
+				S.sandboxNetwork = a === "net on";
+				save({ sandboxNetwork: S.sandboxNetwork });
+				if (S.sandboxNetwork) ctx.ui.notify("Network on in the sandbox. It shares this machine's loopback, so local services (the unlinkable proxy, a browser's debugging port, dev servers) are reachable from the model's shell.", "warning");
+			}
+			status(ctx);
 			ctx.ui.notify(
 				[
-					`Route: ${privacyLabel(ctx.model)}`,
-					`Firewall: ${FIREWALL_ON ? "on" : "OFF (OBSCURIFY_CODE_FIREWALL)"}`,
-					`The provider sees this project as /obscured/project, your home as /obscured/home.`,
+					`Sandbox: ${sandboxState()}.`,
+					"In it, the model's shell sees the system read-only, this project read-write, and none of your home except toolchains and package caches; no SSH or GPG agent, no Docker socket, no secret environment variables.",
+					"File tools may read and write only inside the project (and /tmp). Your own ! commands are not sandboxed.",
+				].join("\n"),
+				"info",
+			);
+		},
+	});
+
+	pi.registerCommand("fund", {
+		description: `Pay privately with blind vouchers: /fund <dollars> <${METHODS.join("|")}> | status | redeem`,
+		getArgumentCompletions: (p) => ["status", "redeem", ...METHODS.map((m) => `20 ${m}`)].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
+		handler: async (args, ctx) => {
+			uiCtx = ctx;
+			const parts = args.trim().split(/\s+/).filter(Boolean);
+			try {
+				if (!parts.length || parts[0] === "status") return ctx.ui.notify(funding.status(), "info");
+				if (parts[0] === "redeem") return ctx.ui.notify(await funding.redeemNow(), "info");
+				const amount = Number(parts[0]);
+				const method = (parts[1] ?? "").toLowerCase();
+				if (!(amount > 0) || !METHODS.includes(method)) {
+					return ctx.ui.notify(`Usage: /fund <dollars> <${METHODS.join("|")}>, e.g. /fund 20 xmr. Card payments: ${ORIGIN}/account.`, "warning");
+				}
+				const text = await funding.buy(amount, method);
+				if (ctx.mode === "tui") await ctx.ui.editor("Pay here (read only)", text);
+				else ctx.ui.notify(text, "info");
+			} catch (e) {
+				ctx.ui.notify(`Funding: ${e.message}`, "error");
+			}
+		},
+	});
+
+	pi.registerCommand("privacy", {
+		description: "What the provider sees: route, encryption, firewall, sandbox, Tor and what's sent with every request",
+		getArgumentCompletions: (p) => ["share-context on", "share-context off"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
+		handler: async (args, ctx) => {
+			const a = args.trim();
+			if (a === "share-context on" || a === "share-context off") {
+				S.shareContext = a.endsWith("on");
+				save({ shareContext: S.shareContext });
+			}
+			const f = firewall(ctx);
+			const hidden = [...f.hidden.entries()].map(([k, v]) => `  ${k}: ${v}`).join("\n") || "  nothing yet";
+			let context;
+			try {
+				const o = ctx.getSystemPromptOptions();
+				const root = git(ctx.cwd, "rev-parse", "--show-toplevel") || ctx.cwd;
+				const files = (o.contextFiles ?? []).map((c) => c.path);
+				const skills = (o.skills ?? []).map((s) => s.filePath);
+				const mark = (p) => (!S.shareContext && personal(p, root) ? `${p} (kept home)` : p);
+				context = files.length || skills.length ? ["Loaded context (paths shown real here):", ...files.map((p) => `  context: ${mark(p)}`), ...skills.map((p) => `  skill: ${mark(p)}`)].join("\n") : "No context files or skills are loaded.";
+			} catch {
+				context = "Couldn't list the context files and skills; /wire shows what was sent.";
+			}
+			ctx.ui.notify(
+				[
+					`Route: ${privacyLabel(ctx.model)}${ctx.model?.provider === "obscurify-tee" ? ` · ${teeLine()}` : ""}`,
+					`Firewall: ${S.firewall ? "on" : "OFF (OBSCURIFY_CODE_FIREWALL)"}. The provider sees this project as /obscured/project, your home as /obscured/home.`,
 					`Known secret values: ${f.known.length} (from the environment and .env files)`,
 					`Hidden so far:\n${hidden}`,
+					`Tor: ${S.tor ? `on (${S.torProxy})` : "off"} · ${sandboxState()}`,
+					`Personal context: ${S.shareContext ? "sent (/privacy share-context off to keep it home)" : "kept home (/privacy share-context on to send it)"}`,
 					context,
-					`/wire shows the last request exactly as sent.`,
+					"/wire shows the last request exactly as sent.",
 				].join("\n"),
 				"info",
 			);
 		},
 	});
 }
-
-export { DEFAULT_MODEL };

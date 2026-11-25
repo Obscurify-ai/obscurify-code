@@ -2,9 +2,9 @@
   "name": "@obscurify/code",
   "version": "0.1.0",
   "private": true,
-  "description": "A private coding agent: pi with Obscurify's models, unlinkable sessions and a repo firewall built in. Works with pi extensions.",
+  "description": "A private coding agent as a pi package: Obscurify models, unlinkable sessions, encrypted (TEE) mode with tools, a repo firewall, Tor, a sandbox and private funding. Or run it as its own CLI.",
   "type": "module",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "author": "Obscurify.ai <contact@obscurify.ai>",
   "bin": {
     "obscurify-code": "bin/obscurify-code.mjs"
@@ -12,6 +12,7 @@
   "files": [
     "bin",
     "src",
+    "vendor",
     "README.md",
     "LICENSE"
   ],
@@ -23,6 +24,28 @@
     "test:prod": "./test/prod-smoke.sh"
   },
   "dependencies": {
+    "@obscurify/cli": "^0.3.0",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-coding-agent",
+    "obscurify",
+    "privacy",
+    "tee",
+    "tor",
+    "sandbox"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/extension.mjs"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.6.1"
   }
 }

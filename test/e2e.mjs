@@ -11,7 +11,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const BIN = join(here, "..", "bin", "obscurify-code.mjs");
+const REPO = join(here, "..");
+// E2E_MODE=pi runs a stock `pi` with this repo installed as a pi package and none of the
+// launcher's environment; the default runs the obscurify-code launcher.
+const MODE = process.env.E2E_MODE === "pi" ? "pi" : "launcher";
+const PI_BIN = process.env.PI_BIN ?? "pi";
+const command = MODE === "pi" ? [PI_BIN] : [process.execPath, join(REPO, "bin", "obscurify-code.mjs")];
+console.log(`mode: ${MODE} (${command.join(" ")})`);
 // E2E_ROOT=~/Work runs it where real projects live, so context files above the project count.
 const root = mkdtempSync(join(process.env.E2E_ROOT ?? tmpdir(), "oc-e2e-"));
 const project = join(root, "acme-canary-project");
@@ -78,13 +84,23 @@ const env = {
 	OBSCURIFY_BASE_URL: `http://127.0.0.1:${port}/v1`,
 	OBSCURIFY_API_KEY: "sk-obs1_e2eTestKeyCanary000000000000",
 	E2E_SECRET_TOKEN: CANARY.envToken,
+	// The firewall suite runs without the sandbox: the jail would hide the environment canaries
+	// and make those checks pass for the wrong reason. The sandbox has its own run below.
+	OBSCURIFY_SANDBOX: "0",
 };
 delete env.PI_CODING_AGENT_DIR;
+if (MODE === "pi") env.PI_CODING_AGENT_DIR = agentDir;
 
-// Settings: the launcher's defaults, plus compact everything when asked (so the compaction
-// request carries the whole session).
-execFileSync(process.execPath, [BIN, "--version"], { env, stdio: "ignore" });
+// Settings: the launcher's defaults (or, for stock pi, the package installed with `pi install`),
+// plus compact everything when asked (so the compaction request carries the whole session).
 const settingsFile = join(agentDir, "settings.json");
+if (MODE === "pi") {
+	mkdirSync(agentDir, { recursive: true });
+	writeFileSync(settingsFile, JSON.stringify({ defaultProvider: "obscurify", defaultModel: "deepseek/deepseek-v4.1-flash" }));
+	execFileSync(PI_BIN, ["install", REPO], { env, stdio: "ignore" });
+} else {
+	execFileSync(command[0], [...command.slice(1), "--version"], { env, stdio: "ignore" });
+}
 writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, "utf8")), compaction: { keepRecentTokens: 0 } }));
 
 // Skills shared by every agent on this machine must stay home by default.
@@ -93,7 +109,7 @@ const sharedSkillNames = existsSync(sharedSkills) ? readdirSync(sharedSkills).fi
 
 /** Runs obscurify-code in RPC mode under strace, sends commands, returns events. */
 async function run(args, commands, traceFile) {
-	const child = spawn("strace", ["-f", "-qq", "-e", "trace=connect", "-o", traceFile, process.execPath, BIN, "--mode", "rpc", "--provider", "obscurify", "--model", "deepseek/deepseek-v4.1-flash", ...args], { cwd: project, env, stdio: ["pipe", "pipe", "pipe"] });
+	const child = spawn("strace", ["-f", "-qq", "-e", "trace=connect", "-o", traceFile, ...command, "--mode", "rpc", "--provider", "obscurify", "--model", "deepseek/deepseek-v4.1-flash", ...args], { cwd: project, env, stdio: ["pipe", "pipe", "pipe"] });
 	const events = [];
 	let buf = "";
 	let stderr = "";
