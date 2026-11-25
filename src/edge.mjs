@@ -26,7 +26,7 @@ const PHONE_HOME = /^https:\/\/pi\.dev\/api\/(report-install|latest-version)\b/;
  *   listener({url, method, headers, body})   sees each model request as it leaves (/wire)
  *   required                    firewall on: refuse model requests while redact is unset
  *   tor { dispatcher, required, rewrite(url) }  route everything off-loopback through Tor
- *   routes [{ prefix, handle(url, init, ctx) }]  URL prefixes served in-process
+ *   routes [{ prefix | match(url), handle(url, init, ctx) }]  URLs served in-process
  */
 export const edge = (globalThis.__obscurifyEdge ??= { redact: undefined, listener: undefined, required: false, tor: undefined, routes: [] });
 
@@ -53,7 +53,7 @@ export function installEdge() {
 				parsed = JSON.parse(body);
 			} catch {}
 		}
-		const route = edge.routes.find((r) => url.startsWith(r.prefix));
+		const route = edge.routes.find((r) => (r.match ? r.match(url) : url.startsWith(r.prefix)));
 		if (isModelRequest(parsed) || (edge.required && body && typeof body !== "string" && /\/(chat\/completions|messages|responses)\b/.test(url))) {
 			// Fail closed: with the firewall on, no model request leaves without it.
 			if (edge.required && !edge.redact) {

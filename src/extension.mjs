@@ -131,12 +131,21 @@ export default function obscurify(pi) {
 	const tee = createTeeRoute({
 		origin: () => ORIGIN,
 		catalogue,
+		auditFile: join(ownDir(), "tee-audit.jsonl"),
 		onReport: (r) => {
 			if (r.kind === "receipt" && !r.ok) notify(`Encrypted mode stopped: the receipt for ${r.id} did not verify (${r.detail}). Nothing more is sent encrypted this run.`, "error");
 			if (uiCtx) status(uiCtx);
 		},
 	});
-	edge.routes = edge.routes.filter((r) => r.prefix !== TEE_BASE).concat(tee);
+	// With Tor on, the unlinkable route needs its own proxy behind Tor. If that one can't run,
+	// say so at once (a 400, which pi doesn't retry) instead of letting requests time out.
+	let torProxyProblem;
+	const torProxyGate = {
+		name: "tor-proxy-gate",
+		match: (url) => !!(S.tor && torProxyProblem && url.startsWith(PROXY_URL)),
+		handle: () => new Response(JSON.stringify({ error: { message: torProxyProblem } }), { status: 400, headers: { "content-type": "application/json" } }),
+	};
+	edge.routes = edge.routes.filter((r) => r.prefix !== TEE_BASE && r.name !== "tor-proxy-gate").concat(tee, torProxyGate);
 
 	const funding = createFunding({
 		origin: () => ORIGIN,
@@ -192,6 +201,8 @@ export default function obscurify(pi) {
 		if (ctx.model?.provider !== "obscurify-private") return;
 		const key = await ctx.modelRegistry.getApiKeyForProvider("obscurify-private").catch(() => undefined);
 		const state = await ensureProxy(key, { tor: S.tor, socks: S.torProxy, walletDir: ownDir() });
+		torProxyProblem = S.tor && (state === "missing" || state === "unreachable") ? `Unlinkable sessions over Tor need the unlinkable-inference proxy running behind Tor, and it ${state === "missing" ? "isn't installed" : "didn't start (it needs a build with SOCKS support to reach Tor)"}. Use /tor off, or the plain obscurify provider over Tor.` : undefined;
+		if (torProxyProblem) return notify(torProxyProblem, "error");
 		if (state === "missing") notify("Unlinkable sessions need the local proxy: cargo install unlinkable-inference-cli (or pick the plain `obscurify` provider with /model).", "warning");
 		else if (state === "unreachable") notify("unlinkable-inference started but isn't answering on its port yet.", "warning");
 		else if (state === "started" && S.tor) notify("Started the unlinkable proxy behind Tor. It has its own wallet (separate from the direct one), topped up from your account over Tor.", "info");
@@ -223,7 +234,10 @@ export default function obscurify(pi) {
 		funding.resume().catch((e) => notify(`Funding: ${e.message}`, "error"));
 	});
 
-	pi.on("session_shutdown", () => funding.stop());
+	pi.on("session_shutdown", async () => {
+		funding.stop();
+		await tee.drain(); // receipts for the last replies are still being checked
+	});
 
 	pi.on("model_select", async (_event, ctx) => {
 		status(ctx);

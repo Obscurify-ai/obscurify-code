@@ -17,7 +17,7 @@
 // What stays visible to Obscurify: the model name, sizes, timing, token counts and the account
 // (encrypted requests need an account key, not an unlinkable session).
 
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import init, { E2eeSession, newNonce, verifyAttestation, verifyTeeReply } from "../vendor/tee-verify/tee_verify.js";
 import { ToolTextParser, toTextMessages } from "./tooltext.mjs";
 import { isLoopback } from "./tor.mjs";
@@ -58,9 +58,17 @@ export function assertSealed(bodyText) {
  * @param o.catalogue Map of model id -> info (for :thinking twins)
  * @param o.onReport ({ kind: "attestation"|"receipt", ok, detail, model }) => void
  */
-export function createTeeRoute({ origin, catalogue, onReport }) {
+export function createTeeRoute({ origin, catalogue, onReport, auditFile }) {
 	let stopped; // set when a receipt fails: no more encrypted requests this run
 	const stats = { attested: 0, receipts: 0, receiptsOk: 0, pending: 0, lastRelease: undefined };
+	const inflight = new Set();
+	// A local record of each check (no content): what was verified, when, for which receipt.
+	const audit = (entry) => {
+		if (!auditFile) return;
+		try {
+			appendFileSync(auditFile, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`, { mode: 0o600 });
+		} catch {}
+	};
 
 	async function attest(model, auth) {
 		const nonce = newNonce();
@@ -75,6 +83,7 @@ export function createTeeRoute({ origin, catalogue, onReport }) {
 		}
 		stats.attested++;
 		stats.lastRelease = status.approved_release;
+		audit({ kind: "attestation", model, ok: true, checks: status, tcb: report.tcb_status, compose_hash: report.compose_hash, source_commit: report.source_commit });
 		onReport?.({ kind: "attestation", ok: true, model, release: status.approved_release, tcb: report.tcb_status });
 		return { text, nonce, key: report.e2ee_public_key, release: status.approved_release };
 	}
@@ -98,9 +107,12 @@ export function createTeeRoute({ origin, catalogue, onReport }) {
 			stats.receipts++;
 			if (!rep.verified || bad.length) throw new Error(bad.map((c) => `${c.label ?? c.id}: ${c.detail ?? c.status}`).join("; ") || "not verified");
 			stats.receiptsOk++;
-			onReport?.({ kind: "receipt", ok: true, model, id: receiptId, checks: rep.checks.map((c) => `${c.id}=${c.status}`) });
+			const checks = Object.fromEntries(rep.checks.map((c) => [c.id, c.status]));
+			audit({ kind: "receipt", model, id: receiptId, ok: true, checks, upstream_model: rep.upstream_model });
+			onReport?.({ kind: "receipt", ok: true, model, id: receiptId, checks });
 		} catch (e) {
 			stopped = `the receipt for ${receiptId} did not verify (${e.message})`;
+			audit({ kind: "receipt", model, id: receiptId, ok: false, detail: e.message });
 			onReport?.({ kind: "receipt", ok: false, model, id: receiptId, detail: e.message });
 		} finally {
 			stats.pending--;
@@ -138,7 +150,8 @@ export function createTeeRoute({ origin, catalogue, onReport }) {
 			att = await attest(model, auth);
 			session = new E2eeSession();
 			const sealed = session.encryptRequest(att.key, JSON.stringify(plainRequest));
-			assertSealed(sealed.body);
+			const checked = assertSealed(sealed.body);
+			audit({ kind: "request", model, sealed: true, messages: checked.messages.length, fields: Object.keys(checked).sort() });
 			plain = new TextEncoder().encode(sealed.plain);
 			res = await fetch(`${origin()}/v1/chat/completions`, {
 				method: "POST",
@@ -154,6 +167,7 @@ export function createTeeRoute({ origin, catalogue, onReport }) {
 		if (!plaintextTest) {
 			const route = res.headers.get("x-obscurify-tee-route");
 			receiptId = res.headers.get("x-obscurify-tee-receipt");
+			audit({ kind: "reply", model, route, receipt: receiptId });
 			if (route !== "e2ee" || !receiptId) {
 				session.free();
 				throw new Error(`TEE: the reply wasn't end-to-end encrypted (route ${route ?? "none"}, receipt ${receiptId ?? "none"}); stopping.`);
@@ -236,12 +250,16 @@ export function createTeeRoute({ origin, catalogue, onReport }) {
 						raw.set(p, o);
 						o += p.length;
 					}
-					checkReceipt({ receiptId, model, raw, plain, att, auth });
+					const job = checkReceipt({ receiptId, model, raw, plain, att, auth });
+					inflight.add(job);
+					job.finally(() => inflight.delete(job));
 				}
 			},
 		});
 		return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
 	}
 
-	return { prefix: TEE_BASE, handle, stats, stopped: () => stopped };
+	/** Waits (up to `ms`) for receipt checks still running, so a short run doesn't exit before them. */
+	const drain = (ms = 40_000) => Promise.race([Promise.allSettled([...inflight]), new Promise((ok) => setTimeout(ok, ms).unref?.())]);
+	return { prefix: TEE_BASE, handle, stats, stopped: () => stopped, drain };
 }

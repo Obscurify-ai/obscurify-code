@@ -21,7 +21,7 @@
   },
   "scripts": {
     "test:e2e": "./test/e2e.sh",
-    "test:prod": "./test/prod-smoke.sh"
+    "test:prod": "node test/prod-smoke.mjs"
   },
   "dependencies": {
     "@obscurify/cli": "^0.3.0",

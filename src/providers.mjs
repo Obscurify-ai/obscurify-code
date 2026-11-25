@@ -102,6 +102,9 @@ export async function ensureProxy(apiKey, { tor, socks, walletDir } = {}) {
 		const proxy = socks.replace(/^socks5:/, "socks5h:");
 		Object.assign(env, { ALL_PROXY: proxy, HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: "" });
 		args.push("--listen", `127.0.0.1:${TOR_PROXY_PORT}`, "--server", ONION_ORIGIN, "--wallet", join(walletDir, "tor-wallet.json"));
+		// Pin the onion to the keyset the direct proxy already trusts (read locally, no network).
+		const known = await fetch(`${PROXY_URL}/_unlinkable/status`, { signal: AbortSignal.timeout(1500) }).then((r) => (r.ok ? r.json() : undefined), () => undefined);
+		if (/^ks1-[0-9a-f]+$/.test(known?.keyset ?? "")) args.push("--pin", known.keyset);
 	}
 	const ok = await new Promise((resolve) => {
 		const child = spawn(bin, args, { detached: true, stdio: "ignore", env });
