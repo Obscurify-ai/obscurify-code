@@ -1,0 +1,28 @@
+{
+  "name": "@obscurify/code",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A private coding agent: pi with Obscurify's models, unlinkable sessions and a repo firewall built in. Works with pi extensions.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Obscurify.ai <contact@obscurify.ai>",
+  "bin": {
+    "obscurify-code": "bin/obscurify-code.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "test:e2e": "./test/e2e.sh",
+    "test:prod": "./test/prod-smoke.sh"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.6.1"
+  }
+}
