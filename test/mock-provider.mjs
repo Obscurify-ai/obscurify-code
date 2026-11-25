@@ -23,17 +23,24 @@ function plan(body) {
 	// Compaction: summarise like a real model would, keeping the placeholder it saw in the edit.
 	if (!body.tools?.length) {
 		const ph = JSON.stringify(msgs).match(KEYED)?.[1] ?? "none";
-		return { text: `Summary: in /workspace/config.js, key was renamed: const apiKey = "${ph}";` };
+		return { text: `Summary: in /obscured/project/config.js, key was renamed: const apiKey = "${ph}";` };
 	}
 	if (user.includes("STEP1")) {
 		switch (results.length) {
-			case 0: return { tool: "read", args: { path: "/workspace/.env" } };
-			case 1: return { tool: "bash", args: { command: "cat /workspace/.env; whoami; hostname; pwd; git config user.email; git remote -v; echo $E2E_SECRET_TOKEN" } };
-			case 2: return { tool: "read", args: { path: "/workspace/config.js" } };
+			case 0: return { tool: "read", args: { path: "/obscured/project/.env" } };
+			case 1: return { tool: "bash", args: { command: "cat /obscured/project/.env; whoami; hostname; pwd; git config user.email; git remote -v; echo $E2E_SECRET_TOKEN" } };
+			case 2: return { tool: "read", args: { path: "/obscured/project/config.js" } };
 			case 3: {
 				const ph = text(results[2].content).match(/const key = "(OBSC_SECRET_[0-9a-f]{12})"/)?.[1] ?? "NO_PLACEHOLDER_SEEN";
-				return { tool: "edit", args: { path: "/workspace/config.js", edits: [{ oldText: `const key = "${ph}";`, newText: `const apiKey = "${ph}";` }] } };
+				return { tool: "edit", args: { path: "/obscured/project/config.js", edits: [{ oldText: `const key = "${ph}";`, newText: `const apiKey = "${ph}";` }] } };
 			}
+			case 4: return { tool: "bash", args: { command: "cat /obscured/project/secrets.json /obscured/project/package.json /obscured/project/Dockerfile" } };
+			case 5: {
+				// Quote the author line as this model saw it; the file on disk has the real one.
+				const author = text(results[4].content).match(/"author": "[^"]*"/)?.[0] ?? "NO_AUTHOR_SEEN";
+				return { tool: "edit", args: { path: "/obscured/project/package.json", edits: [{ oldText: `"version": "1.0.0",\n  ${author}`, newText: `"version": "1.1.0",\n  ${author}` }] } };
+			}
+			case 6: return { tool: "edit", args: { path: "/obscured/project/Dockerfile", edits: [{ oldText: "WORKDIR /workspace", newText: "WORKDIR /workspace\nUSER app" }] } };
 			default: return { text: "Done: renamed key to apiKey." };
 		}
 	}
@@ -41,7 +48,7 @@ function plan(body) {
 		if (results.length === 0) {
 			// The placeholder from earlier in the resumed session (the compaction summary keeps it).
 			const ph = JSON.stringify(msgs).match(KEYED)?.[1] ?? "NO_PLACEHOLDER_SEEN";
-			return { tool: "bash", args: { command: `grep -c '${ph}' /workspace/config.js; grep -c 'const apiKey' /workspace/config.js; echo "$HOME" "$PWD"` } };
+			return { tool: "bash", args: { command: `grep -c '${ph}' /obscured/project/config.js; grep -c 'const apiKey' /obscured/project/config.js; echo "$HOME" "$PWD"` } };
 		}
 		return { text: "Checked." };
 	}

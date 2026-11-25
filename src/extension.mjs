@@ -7,7 +7,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { basename, join } from "node:path";
-import { edge } from "./edge.mjs";
+import { edge, installEdge } from "./edge.mjs";
 import { Firewall, knownSecrets } from "./firewall.mjs";
 import { DEFAULT_MODEL, ensureProxy, privacyLabel, registerProviders } from "./providers.mjs";
 
@@ -54,13 +54,21 @@ function envFiles(cwd) {
 	}
 }
 
+function userName() {
+	try {
+		return userInfo().username;
+	} catch {
+		return process.env.USER ?? process.env.LOGNAME ?? ""; // no passwd entry (containers)
+	}
+}
+
 function buildFirewall(cwd, sessionId) {
 	const remotes = [...new Set(git(cwd, "remote", "-v").split("\n").map((l) => l.split(/\s+/)[1]).filter(Boolean))];
 	return new Firewall({
 		key: createHmac("sha256", installKey()).update(`session:${sessionId}`).digest("hex"),
 		cwd,
 		home: homedir(),
-		user: userInfo().username,
+		user: userName(),
 		host: hostname().split(".")[0],
 		git: { name: git(cwd, "config", "user.name"), email: git(cwd, "config", "user.email") },
 		remotes,
@@ -69,6 +77,7 @@ function buildFirewall(cwd, sessionId) {
 }
 
 export default function obscurify(pi) {
+	edge.required = FIREWALL_ON;
 	registerProviders(pi);
 
 	let fw;
@@ -77,11 +86,15 @@ export default function obscurify(pi) {
 	const wire = [];
 
 	const firewall = (ctx) => {
+		installEdge(); // no-op unless something replaced the global fetch since startup
 		const id = ctx.sessionManager?.getSessionId?.() ?? "ephemeral";
 		if (!fw || fwSession !== `${id}:${ctx.cwd}`) {
+			edge.redact = undefined; // until the new session's firewall exists, nothing goes out
 			fw = buildFirewall(ctx.cwd, id);
 			fwSession = `${id}:${ctx.cwd}`;
 		}
+		const f = fw;
+		if (FIREWALL_ON) edge.redact = (body) => f.redactPayload(body);
 		return fw;
 	};
 
@@ -104,8 +117,11 @@ export default function obscurify(pi) {
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
-		const f = firewall(ctx);
-		edge.redact = FIREWALL_ON ? (body) => f.redactPayload(body) : undefined;
+		try {
+			firewall(ctx);
+		} catch (e) {
+			ctx.ui.notify(`obscurify-code: the firewall failed to start, so model requests are blocked: ${e.message}`, "error");
+		}
 		if (ctx.hasUI) ctx.ui.setTitle?.("obscurify-code");
 		status(ctx);
 		await startProxy(ctx);
@@ -138,18 +154,17 @@ export default function obscurify(pi) {
 	// Redaction pass 1, pi's payload hook (runs after every other extension's). Pass 2 is the
 	// process edge, for model calls pi doesn't route through this hook (compaction summaries).
 	pi.on("before_provider_request", (event, ctx) => {
-		const f = firewall(ctx);
-		edge.redact = FIREWALL_ON ? (body) => f.redactPayload(body) : undefined;
+		if (!FIREWALL_ON) return event.payload;
+		const f = firewall(ctx); // throws if it can't be built: pi then fails the request
 		status(ctx);
-		return FIREWALL_ON ? f.redactPayload(event.payload) : event.payload;
+		return f.redactPayload(event.payload);
 	});
 
 	pi.on("session_before_compact", (_event, ctx) => {
-		const f = firewall(ctx);
-		edge.redact = FIREWALL_ON ? (body) => f.redactPayload(body) : undefined;
+		firewall(ctx); // compaction calls skip the payload hook; make sure the edge has this session's firewall
 	});
 
-	// The way back: placeholders and /workspace paths in tool calls become real before they run.
+	// The way back: placeholders and stand-in paths in tool calls become real before they run.
 	pi.on("tool_call", (event, ctx) => {
 		if (FIREWALL_ON) firewall(ctx).rehydrateInput(event.input);
 	});
@@ -192,13 +207,24 @@ export default function obscurify(pi) {
 		handler: async (_args, ctx) => {
 			const f = firewall(ctx);
 			const hidden = [...f.hidden.entries()].map(([k, v]) => `  ${k}: ${v}`).join("\n") || "  nothing yet";
+			// Text pi puts in every system prompt. The firewall hides paths and secrets in it, not
+			// what it says, so a personal AGENTS.md or skill describes you to the provider.
+			let context = "";
+			try {
+				const o = ctx.getSystemPromptOptions?.() ?? {};
+				const files = (o.contextFiles ?? []).map((c) => c.path ?? c);
+				const skills = (o.skills ?? []).map((s) => s.filePath ?? s.path ?? s.name);
+				context = [`Sent with every request (paths shown real here):`, ...files.map((p) => `  context: ${p}`), ...skills.map((p) => `  skill: ${p}`)].join("\n");
+				if (!files.length && !skills.length) context = "No context files or skills are sent.";
+			} catch {}
 			ctx.ui.notify(
 				[
 					`Route: ${privacyLabel(ctx.model)}`,
 					`Firewall: ${FIREWALL_ON ? "on" : "OFF (OBSCURIFY_CODE_FIREWALL)"}`,
-					`The provider sees this project as /workspace, your home as /home/user.`,
+					`The provider sees this project as /obscured/project, your home as /obscured/home.`,
 					`Known secret values: ${f.known.length} (from the environment and .env files)`,
 					`Hidden so far:\n${hidden}`,
+					context,
 					`/wire shows the last request exactly as sent.`,
 				].join("\n"),
 				"info",

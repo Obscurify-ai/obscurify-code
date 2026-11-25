@@ -4,7 +4,7 @@
 // redacted too, a careless extension can't leak past the firewall, and the process connects to
 // nothing but the model endpoint.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -35,6 +35,7 @@ const CANARY = {
 	email: "canary.person@example.com",
 	gitName: "Canary Person",
 	remote: "git@github.com:canary-org/canary-repo.git",
+	jsonPassword: "Canary-Json-Pass-1",
 };
 
 // The repo.
@@ -45,11 +46,11 @@ git("config", "user.email", CANARY.email);
 git("config", "user.name", CANARY.gitName);
 git("remote", "add", "origin", CANARY.remote);
 writeFileSync(join(project, ".env"), `API_TOKEN=${CANARY.apiToken}\nDB_PASSWORD=${CANARY.dbPassword}\nSTRIPE_SECRET_KEY=${CANARY.stripe}\nPORT=3000\nNODE_ENV=production\n`);
+writeFileSync(join(project, "secrets.json"), `${JSON.stringify({ database: { host: "db", db_password: CANARY.jsonPassword } }, null, 2)}\n`);
+writeFileSync(join(project, "package.json"), `{\n  "name": "acme",\n  "version": "1.0.0",\n  "author": "${CANARY.gitName} <${CANARY.email}>"\n}\n`);
+writeFileSync(join(project, "Dockerfile"), "FROM node:22\nWORKDIR /workspace\nCOPY . .\n");
 writeFileSync(join(project, "config.js"), `// deploy token: ${CANARY.github}\nconst key = "${CANARY.apiToken}";\nmodule.exports = { key };\n`);
 
-// Settings: compact everything when asked, so the compaction request carries the whole session.
-mkdirSync(agentDir, { recursive: true });
-writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "obscurify", defaultModel: "deepseek/deepseek-v4.1-flash", compaction: { keepRecentTokens: 0 } }));
 
 // The model.
 const port = await new Promise((r) => {
@@ -69,6 +70,16 @@ const env = {
 	E2E_SECRET_TOKEN: CANARY.envToken,
 };
 delete env.PI_CODING_AGENT_DIR;
+
+// Settings: the launcher's defaults, plus compact everything when asked (so the compaction
+// request carries the whole session).
+execFileSync(process.execPath, [BIN, "--version"], { env, stdio: "ignore" });
+const settingsFile = join(agentDir, "settings.json");
+writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, "utf8")), compaction: { keepRecentTokens: 0 } }));
+
+// Skills shared by every agent on this machine must stay home by default.
+const sharedSkills = join(homedir(), ".agents", "skills");
+const sharedSkillNames = existsSync(sharedSkills) ? readdirSync(sharedSkills).filter((d) => existsSync(join(sharedSkills, d, "SKILL.md"))) : [];
 
 /** Runs obscurify-code in RPC mode under strace, sends commands, returns events. */
 async function run(args, commands, traceFile) {
@@ -117,13 +128,17 @@ try {
 	check(names.includes("wire") && names.includes("privacy"), "our /wire and /privacy commands are registered");
 	check(names.includes("leaky-hello"), "a -e extension loads next to ours");
 	const ends = s1.events.filter((e) => e.type === "tool_execution_end");
-	check(ends.length === 4 && ends.every((e) => !e.isError), `four tool calls ran without error (${ends.map((e) => `${e.toolName}${e.isError ? "!" : ""}`).join(", ")})`);
+	check(ends.length === 7 && ends.every((e) => !e.isError), `seven tool calls ran without error (${ends.map((e) => `${e.toolName}${e.isError ? "!" : ""}`).join(", ")})`);
 	const bashOut = JSON.stringify(ends.find((e) => e.toolName === "bash")?.result ?? "");
 	check(bashOut.includes(CANARY.apiToken) && bashOut.includes(project), "locally, bash ran in the real directory and saw the real .env");
 
 	const onDisk = readFileSync(join(project, "config.js"), "utf8");
 	check(onDisk.includes(`const apiKey = "${CANARY.apiToken}";`), "the edit quoting a placeholder wrote the real secret to disk");
 	check(!/OBSC_SECRET_/.test(onDisk), "no placeholder leaked into the file");
+	const pkg = readFileSync(join(project, "package.json"), "utf8");
+	check(pkg.includes('"version": "1.1.0"') && pkg.includes(`"author": "${CANARY.gitName} <${CANARY.email}>"`), "an edit quoting the stand-in git author matched the real file and kept the real author");
+	const docker = readFileSync(join(project, "Dockerfile"), "utf8");
+	check(docker === "FROM node:22\nWORKDIR /workspace\nUSER app\nCOPY . .\n", "a literal /workspace in the repo stays /workspace on the way back");
 
 	// Session 2: resume and use the placeholder from session 1's history.
 	const s2 = await run(["-c"], [{ type: "prompt", message: "STEP2 check config.js" }], t2);
@@ -150,7 +165,10 @@ try {
 		const wordHits = reqs.filter((r) => (re ? re.test(seen(r)) : seen(r).includes(value) || r.raw.includes(value)));
 		check(wordHits.length === 0, `never sent: ${name}${wordHits.length ? ` (in ${wordHits.length} requests: …${excerpt(seen(wordHits[0]), re ?? value)}…)` : ""}`);
 	}
-	check(reqs.every((r) => r.raw.includes("/workspace")), "the model sees the project as /workspace");
+	check(reqs.every((r) => r.raw.includes("/obscured/project")), "the model sees the project as /obscured/project");
+	check(reqs.some((r) => r.raw.includes('\\n    \\"db_password\\": \\"OBSC_SECRET_')), "a pretty-printed JSON file reaches the model in its own layout, its secret replaced");
+	const skillHits = sharedSkillNames.filter((n) => reqs.some((r) => r.raw.includes(`/.agents/skills/${n}/`)));
+	check(skillHits.length === 0, `none of the ${sharedSkillNames.length} skills in ~/.agents/skills was sent${skillHits.length ? ` (sent: ${skillHits.slice(0, 5).join(", ")})` : ""}`);
 	check(reqs.some((r) => /OBSC_SECRET_[0-9a-f]{12}/.test(r.raw)), "secrets reach the model as placeholders");
 	check(reqs.every((r) => !Object.keys(r.headers).some((h) => h.startsWith("x-stainless"))), "no x-stainless-* fingerprint headers");
 	check(reqs.every((r) => r.headers["user-agent"] === "obscurify-code"), `user-agent is generic (${[...new Set(reqs.map((r) => r.headers["user-agent"]))].join(", ")})`);
@@ -173,6 +191,18 @@ try {
 		const elsewhere = inet.filter((l) => !l.includes(`htons(${port})`));
 		check(elsewhere.length === 0, `${t.endsWith("1") ? "session 1" : "session 2"} connected only to the model endpoint${elsewhere.length ? `: ${elsewhere.slice(0, 3).join(" | ")}` : ""}`);
 	}
+	// Fail closed: break the firewall (its key file can't be read) and start a new session.
+	const keyFile = join(agentDir, "obscurify-code", "firewall.key");
+	renameSync(keyFile, `${keyFile}.bak`);
+	mkdirSync(keyFile);
+	const before = readFileSync(record, "utf8").trim().split("\n").length;
+	const s3 = await run([], [{ type: "prompt", message: "STEP1 again" }], join(root, "trace3")).catch((e) => ({ events: [], stderr: String(e) }));
+	const after = readFileSync(record, "utf8").trim().split("\n").length;
+	check(after === before, `with the firewall broken, no request reached the model (${after - before} did)`);
+	const said = JSON.stringify(s3.events).match(/firewall[^"]{0,120}/)?.[0];
+	check(!!said, `the user is told why (${said ?? "nothing said"})`);
+	rmSync(keyFile, { recursive: true });
+	renameSync(`${keyFile}.bak`, keyFile);
 } catch (e) {
 	failures.push(String(e?.stack ?? e));
 	console.error(e);

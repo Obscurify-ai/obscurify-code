@@ -20,16 +20,14 @@ const COMPAT = {
 };
 
 // Reasoning levels and image input that /v1/models does not report, probed with live calls.
-// Also the offline list (prices 2026-11-25); the live catalogue replaces it at startup.
+// Also the offline list (prices from @obscurify/pi, 2026-10-29; DeepSeek V4.1 Flash probed
+// 2026-11-25); the live catalogue replaces it at startup.
 const KNOWN = {
-	"deepseek/deepseek-v4.1-flash": { name: "DeepSeek V4.1 Flash", effort: ["low", "high", "max"], context: 1048576, price: [0.066, 0.13], categories: ["Zero retention"] },
+	"deepseek/deepseek-v4.1-flash": { name: "DeepSeek V4.1 Flash", effort: ["low", "high", "max"], context: 1048576, price: [0.06591, 0.26364], categories: ["Zero retention"] },
 	"deepseek/deepseek-v4-flash": { name: "DeepSeek V4 Flash", effort: ["low", "high", "max"], context: 1048576, price: [0.1183, 0.2366], categories: ["Zero retention"] },
 	"deepseek/deepseek-v4-pro-0813": { name: "DeepSeek V4 Pro", effort: ["low", "high", "max"], context: 1048576, price: [0.7293, 2.1879] },
 	"z-ai/glm-5.3": { name: "GLM 5.3", effort: ["low", "high", "max"], context: 1048576, price: [0.663, 1.2155] },
-	"z-ai/glm-5.3-flash": { name: "GLM 5.3 Flash", effort: ["low", "high", "max"], context: 1048576, price: [0.111, 0.2] },
-	"tee/glm-5.3": { name: "GLM 5.3 (TEE)", effort: ["low", "high", "max"], context: 1048576, price: [1.82, 3.5], categories: ["Zero retention", "TEE"], e2ee: true },
 	"minimax/minimax-m3.1-flash": { name: "MiniMax M3.1 Flash", effort: ["low", "medium", "high", "xhigh", "max"], context: 1048576, price: [0.16575, 0.663] },
-	"qwen/qwen3-coder-next": { name: "Qwen3 Coder Next", context: 262144, price: [0.133, 0.5], categories: ["Zero retention"] },
 	"qwen/qwen3.8-27b": { name: "Qwen3.8 27B", effort: ["none", "low", "medium", "xhigh"], context: 262144, price: [0.16575, 0.7735] },
 	"anthropic/claude-sonnet-5.5": { name: "Claude Sonnet 5.5", effort: ["low", "medium", "high", "xhigh", "max"], images: true, context: 1000000, price: [2.21, 11.05] },
 	"anthropic/claude-haiku-5.5": { name: "Claude Haiku 5.5", effort: ["low", "medium", "high", "xhigh", "max"], images: true, context: 1000000, price: [0.1105, 0.5525] },

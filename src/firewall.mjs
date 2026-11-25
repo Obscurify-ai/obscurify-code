@@ -1,10 +1,14 @@
 // The repo firewall: what the model provider sees instead of your machine.
 //
 // Every outgoing request is rewritten at the last moment (the final payload, after every other
-// extension has run): the project directory becomes /workspace, your home /home/user, your user
-// name, host name, git name and email generic, and secrets become OBSC_SECRET_<id> placeholders.
-// Tool calls coming back are rewritten the other way before they run, so an edit that quotes a
-// placeholder writes the real secret to disk and `cd /workspace` lands in the real directory.
+// extension has run): the project directory becomes /obscured/project, your home /obscured/home,
+// your user name, host name, git name and email obscured-*, and secrets become OBSC_SECRET_<id>
+// placeholders. Tool calls coming back are rewritten the other way before they run, so an edit
+// that quotes a placeholder writes the real secret to disk and `cd /obscured/project` lands in
+// the real directory. Every stand-in is text that doesn't occur in ordinary code (a plain
+// /workspace would, in any Dockerfile), so the way back never rewrites something that was
+// really there, and every swap is reversible, so a file the model writes gets your real git
+// author, not the stand-in.
 //
 // Nothing on disk changes: sessions keep the real text, and the same text always maps to the same
 // placeholder within a session, so earlier context is never rewritten differently (that would
@@ -13,8 +17,11 @@
 
 import { createHmac } from "node:crypto";
 
-export const WORKSPACE = "/workspace";
-export const FAKE_HOME = "/home/user";
+export const WORKSPACE = "/obscured/project";
+export const FAKE_HOME = "/obscured/home";
+const FAKE = { user: "obscured-user", host: "obscured-host", name: "Obscured User", email: "obscured-user@example.invalid" };
+// User names that say nothing about anyone; swapping them would rewrite ordinary words in code.
+const GENERIC_USERS = new Set(["root", "user", "node", "runner", "admin", "ubuntu", "app", "dev", "build", "ci", "vagrant", "docker", "nobody", "pi"]);
 const PREFIX = "OBSC_SECRET_";
 const PLACEHOLDER = /OBSC_SECRET_[0-9a-f]{12}/g;
 
@@ -51,6 +58,9 @@ const OPAQUE_KEYS = new Set([
 	"prompt_cache_key", "previous_response_id", "cache_control",
 ]);
 
+const deep = (v, fn) =>
+	typeof v === "string" ? fn(v) : Array.isArray(v) ? v.map((x) => deep(x, fn)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x, fn)])) : v;
+
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Looks random enough to be a credential rather than a word or a setting. */
@@ -81,14 +91,16 @@ export class Firewall {
 		this.hidden = new Map();
 		this.known = [...new Set(secrets)].filter((s) => s.length >= 8).sort((a, b) => b.length - a.length);
 		for (const s of this.known) this.placeholder(s);
-		// One-way swaps: identity that tools never need back.
+		// Identity swaps, all reversible (see rehydrate).
 		this.swaps = [];
 		for (const r of remotes) if (r && r.length > 6) this.swaps.push([r, this.placeholder(r), "git remote"]);
-		if (git.email && git.email.includes("@")) this.swaps.push([git.email, "user@example.invalid", "git email"]);
-		if (git.name && git.name.length >= 3) this.swaps.push([git.name, "User", "git name"]);
+		if (git.email && git.email.includes("@")) this.swaps.push([git.email, FAKE.email, "git email"]);
+		if (git.name && git.name.length >= 3) this.swaps.push([git.name, FAKE.name, "git name"]);
 		this.wordSwaps = [];
-		if (host && host.length >= 3 && host !== "localhost") this.wordSwaps.push([host, "host", "host name"]);
-		if (user && user.length >= 3 && user !== "user") this.wordSwaps.push([user, "user", "user name"]);
+		if (host && host.length >= 3 && !["localhost", "host"].includes(host)) this.wordSwaps.push([host, FAKE.host, "host name"]);
+		if (user && user.length >= 3 && !GENERIC_USERS.has(user)) this.wordSwaps.push([user, FAKE.user, "user name"]);
+		/** stand-in -> real, longest first */
+		this.reverse = [...this.swaps.filter(([, f]) => !f.startsWith(PREFIX)), ...this.wordSwaps].map(([r, f]) => [f, r]);
 		this.wordSwaps = this.wordSwaps.map(([r, f, k]) => [new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(r)}(?![A-Za-z0-9_])`, "g"), f, k]);
 	}
 
@@ -115,6 +127,7 @@ export class Firewall {
 		}
 		for (const pattern of TOKEN_PATTERNS) {
 			out = out.replace(pattern, (m) => {
+				if (m.includes(PREFIX)) return m; // already a placeholder (a second pass)
 				this.count("secret");
 				return this.placeholder(m);
 			});
@@ -149,16 +162,18 @@ export class Firewall {
 
 	/** Rewrites a provider payload (any provider's shape): every string except opaque fields. */
 	redactPayload(value) {
-		return this.walk(value, (s) => this.redactString(s));
+		return this.walk(value, (s, key) => this.redactString(s, key));
 	}
 
-	redactString(s) {
+	redactString(s, key) {
 		if (s.startsWith("data:")) return s; // inline images
-		// Tool-call arguments travel as JSON text; rewrite the values, not the escaping.
-		if ((s.startsWith("{") || s.startsWith("[")) && s.length > 1) {
+		// OpenAI-style tool-call arguments are JSON text: rewrite the values, keep it valid JSON.
+		// Any other text (a JSON file the model read, say) is redacted as text, so key names
+		// still count and the layout the model sees is the file's own.
+		if (key === "arguments" && s.startsWith("{")) {
 			try {
 				const parsed = JSON.parse(s);
-				const redacted = this.redactPayload(parsed);
+				const redacted = deep(parsed, (v) => this.redact(v)); // every value: tool args have no opaque fields
 				const out = JSON.stringify(redacted);
 				return out === JSON.stringify(parsed) ? s : out;
 			} catch {}
@@ -170,9 +185,9 @@ export class Firewall {
 	rehydrate(text) {
 		if (typeof text !== "string") return text;
 		let out = text.replace(PLACEHOLDER, (m) => this.back.get(m) ?? m);
-		const boundary = "(?=$|[/\\s\"'`:;,)\\]}])";
-		if (this.cwd) out = out.replace(new RegExp(escapeRegex(WORKSPACE) + boundary, "g"), this.cwd);
-		if (this.home) out = out.replace(new RegExp(escapeRegex(FAKE_HOME) + boundary, "g"), this.home);
+		if (this.cwd) out = out.split(WORKSPACE).join(this.cwd);
+		if (this.home) out = out.split(FAKE_HOME).join(this.home);
+		for (const [fake, real] of this.reverse) out = out.split(fake).join(real);
 		return out;
 	}
 
@@ -187,7 +202,7 @@ export class Firewall {
 	}
 
 	walk(value, fn, key) {
-		if (typeof value === "string") return key !== undefined && OPAQUE_KEYS.has(key) ? value : fn(value);
+		if (typeof value === "string") return key !== undefined && OPAQUE_KEYS.has(key) ? value : fn(value, key);
 		if (Array.isArray(value)) return value.map((v) => this.walk(v, fn));
 		if (value && typeof value === "object") {
 			const out = {};

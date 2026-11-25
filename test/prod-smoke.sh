@@ -20,7 +20,7 @@ for provider in obscurify obscurify-private; do
   echo "--- $provider"; echo "$out" | tail -4
   if grep -q "$canary" <<<"$out"; then echo "FAIL $provider: the model saw the real secret"; fail=1
   elif ! grep -q 'OBSC_SECRET_' <<<"$out"; then echo "FAIL $provider: no placeholder in the reply (did the turn run?)"; fail=1
-  elif ! grep -q '/workspace' <<<"$out"; then echo "FAIL $provider: pwd wasn't /workspace to the model"; fail=1
-  else echo "ok   $provider: model saw a placeholder and /workspace"; fi
+  elif ! grep -q '/obscured/project' <<<"$out"; then echo "FAIL $provider: pwd wasn't /obscured/project to the model"; fail=1
+  else echo "ok   $provider: model saw a placeholder and /obscured/project"; fi
 done
 exit $fail

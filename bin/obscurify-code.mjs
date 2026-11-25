@@ -3,7 +3,7 @@
 // Everything else is pi: its commands, flags, sessions, skills, and every pi extension or package
 // (`obscurify-code install npm:<pkg>`, `-e ./ext.ts`, ~/.obscurify-code/agent/extensions/).
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -13,7 +13,7 @@ process.env.PI_CODING_AGENT_DIR ??= process.env.OBSCURIFY_CODE_DIR ?? join(homed
 // No install/update reporting, no attribution headers, no version check against pi.dev.
 process.env.PI_TELEMETRY = "0";
 process.env.PI_SKIP_VERSION_CHECK = "1";
-process.env.PI_SELF_UPDATE_COMMAND ??= "npm install -g @obscurify/code";
+process.env.PI_SELF_UPDATE_COMMAND ??= "npm install -g github:Obscurify-ai/obscurify-code";
 
 const dir = process.env.PI_CODING_AGENT_DIR;
 const settingsFile = join(dir, "settings.json");
@@ -28,20 +28,15 @@ if (!existsSync(settingsFile)) {
 				defaultProvider: unlinkable ? "obscurify-private" : "obscurify",
 				defaultModel: DEFAULT_MODEL,
 				enableInstallTelemetry: false,
+				// Skills shared by every agent on this machine (~/.agents/skills) describe you and
+				// your setup, and their descriptions go into every system prompt. Not by default:
+				// remove this line to send them.
+				skills: [`!${join(homedir(), ".agents", "skills")}/**`],
 			},
 			null,
 			2,
 		)}\n`,
 	);
-} else {
-	// Telemetry stays off even if a shared settings file turned it on.
-	try {
-		const s = JSON.parse(readFileSync(settingsFile, "utf8"));
-		if (s.enableInstallTelemetry !== false) {
-			s.enableInstallTelemetry = false;
-			writeFileSync(settingsFile, `${JSON.stringify(s, null, 2)}\n`);
-		}
-	} catch {}
 }
 
 const piEntry = import.meta.resolve("@earendil-works/pi-coding-agent");
@@ -51,6 +46,8 @@ const { default: obscurify } = await import("../src/extension.mjs");
 const { installEdge } = await import("../src/edge.mjs");
 
 setupCli();
+// After pi's setup, which installs its own global fetch: ours must wrap that one. pi makes no
+// request before main(); the extension re-wraps if anything swaps fetch out later.
 installEdge();
 process.title = "obscurify-code";
 await main(process.argv.slice(2), { extensionFactories: [{ name: "obscurify", factory: obscurify }] });

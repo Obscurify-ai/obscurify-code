@@ -15,7 +15,7 @@ export const USER_AGENT = "obscurify-code";
  *   redact(body) -> body      rewrites a model request body
  *   listener({url, method, headers, body})  sees each model request as it really leaves (/wire)
  */
-export const edge = { redact: undefined, listener: undefined };
+export const edge = { redact: undefined, listener: undefined, required: false };
 
 /** OpenAI chat/responses, Anthropic messages, Gemini contents. */
 export const isModelRequest = (b) =>
@@ -23,7 +23,7 @@ export const isModelRequest = (b) =>
 
 export function installEdge() {
 	const real = globalThis.fetch;
-	if (real.obscurifyEdge) return;
+	if (real.obscurifyEdge) return false;
 	const wrapped = function fetch(input, init = {}) {
 		const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
 		for (const k of [...headers.keys()]) if (STRIP.test(k)) headers.delete(k);
@@ -31,14 +31,19 @@ export function installEdge() {
 		const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 		const method = (init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
 		let body = init.body;
+		if (body instanceof Uint8Array || body instanceof ArrayBuffer) body = new TextDecoder().decode(body);
 		let parsed;
 		if (typeof body === "string" && body.length > 1 && (body[0] === "{" || body[0] === "[")) {
 			try {
 				parsed = JSON.parse(body);
 			} catch {}
 		}
-		if (isModelRequest(parsed)) {
-			if (edge.redact) {
+		if (isModelRequest(parsed) || (edge.required && body && typeof body !== "string" && /\/(chat\/completions|messages|responses)\b/.test(url))) {
+			// Fail closed: with the firewall on, no model request leaves without it.
+			if (edge.required && !edge.redact) {
+				return Promise.reject(new Error("obscurify-code: the firewall isn't ready (see the error above), so this request was not sent. OBSCURIFY_CODE_FIREWALL=0 sends without it."));
+			}
+			if (edge.redact && parsed) {
 				const redacted = edge.redact(parsed);
 				const out = JSON.stringify(redacted);
 				if (out !== JSON.stringify(parsed)) {
@@ -55,4 +60,5 @@ export function installEdge() {
 	};
 	wrapped.obscurifyEdge = true;
 	globalThis.fetch = wrapped;
+	return true;
 }
