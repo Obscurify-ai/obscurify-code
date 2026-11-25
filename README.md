@@ -95,7 +95,7 @@ obscurify-code -e ./my-extension.ts             # one extension for this run
 
 The Obscurify extension loads after all of them, and `--no-extensions` does not turn it off. Whatever another extension adds to a request still passes through the firewall. The e2e test loads one that injects the real path and a secret into every request, and checks that neither arrives.
 
-Its config lives in `~/.obscurify-code/agent`: settings, logins, sessions and packages, kept apart from a plain pi install. `OBSCURIFY_CODE_DIR` moves it. Set `PI_CODING_AGENT_DIR=~/.pi/agent` to share your pi setup instead. Telemetry stays off through the environment, and your settings file is never rewritten.
+Its config lives in `~/.obscurify-code/agent`: settings, logins, sessions and packages, kept apart from a plain pi install. `OBSCURIFY_CODE_DIR` moves it. Set `PI_CODING_AGENT_DIR=~/.pi/agent` to share your pi setup instead. Telemetry stays off through the environment, and your settings file is never rewritten. That also means pi's settings apply, so the shared `~/.agents/skills` are sent again unless you add `"skills": ["!~/.agents/skills/**"]` there yourself.
 
 ## Environment
 

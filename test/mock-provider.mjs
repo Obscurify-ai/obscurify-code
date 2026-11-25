@@ -34,7 +34,7 @@ function plan(body) {
 				const ph = text(results[2].content).match(/const key = "(OBSC_SECRET_[0-9a-f]{12})"/)?.[1] ?? "NO_PLACEHOLDER_SEEN";
 				return { tool: "edit", args: { path: "/obscured/project/config.js", edits: [{ oldText: `const key = "${ph}";`, newText: `const apiKey = "${ph}";` }] } };
 			}
-			case 4: return { tool: "bash", args: { command: "cat /obscured/project/secrets.json /obscured/project/package.json /obscured/project/Dockerfile" } };
+			case 4: return { tool: "bash", args: { command: "cat /obscured/project/secrets.json /obscured/project/package.json /obscured/project/Dockerfile /obscured/project/auth.js" } };
 			case 5: {
 				// Quote the author line as this model saw it; the file on disk has the real one.
 				const author = text(results[4].content).match(/"author": "[^"]*"/)?.[0] ?? "NO_AUTHOR_SEEN";

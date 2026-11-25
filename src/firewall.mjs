@@ -47,8 +47,12 @@ const TOKEN_PATTERNS = [
 	/(?<=:\/\/[^\s:/@]{1,64}:)[^\s@/]{6,}(?=@)/g, // password in a URL
 ];
 
-// NAME=value, NAME: value, "name": "value" where NAME looks secret. Group 2 is the value.
-const ASSIGNMENT = /\b([A-Za-z0-9_.-]*(?:secret|token|passw(?:or)?d|passwd|api_?key|apikey|private_?key|access_?key|credential|mnemonic|seed_?phrase)[A-Za-z0-9_.-]*)["']?\s*[:=]\s*["']?([^\s"'`,;#}]{8,})/gi;
+// A secret-looking name given a literal value: either quoted (`password: "..."`, `"api_key":
+// "..."`) or a whole `NAME=value` / `name: value` line as in .env and YAML files. Expressions
+// (`token = getAccessToken(code)`) are code, not values, and are left alone.
+const SECRET_WORD = "(?:secret|token|passw(?:or)?d|passwd|api_?key|apikey|private_?key|access_?key|credential|mnemonic|seed_?phrase)";
+const QUOTED = new RegExp(`\\b[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*["']?\\s*[:=]\\s*(["'\`])([^"'\`\\s]{8,})\\1`, "gi");
+const LINE = new RegExp(`^(\\s*(?:export\\s+)?[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*\\s*[:=]\\s*)([^\\s"'\`#]{8,})[ \\t]*$`, "gim");
 
 // Payload fields that are opaque to us: ids, signatures, encrypted reasoning, base64 data.
 // Rewriting them corrupts the request.
@@ -68,7 +72,13 @@ export function looksSecret(value, named) {
 	if (value.length < 8 || /OBSC_SECRET_[0-9a-f]{12}/.test(value)) return false;
 	if (/^(true|false|null|none|yes|no|on|off|localhost|production|development|staging|test)$/i.test(value)) return false;
 	if (/^\d+$/.test(value) && value.length < 12) return false; // ports, ids, timeouts
-	if (/^[./~]/.test(value)) return false; // a path
+	if (/^[./~$]/.test(value)) return false; // a path or a $VAR reference
+	if (/[(){}[\]<>]/.test(value)) return false; // code or a template
+	// Identifiers, not credentials: snake_case with an underscore, camelCase, CONSTANT_NAMES,
+	// plain lowercase words. (A password made of only lowercase letters is missed by the name
+	// rule; known values from .env and the environment still catch it when it is in one.)
+	if (/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(value) || /^[a-z]{2,}(?:[A-Z][a-z]{2,}\d*)+$/.test(value) || /^[A-Z][A-Z_]*$/.test(value) || /^[a-z]+$/.test(value)) return false;
+	if (/^https?:\/\/[^@\s]*$/.test(value)) return false; // a URL with no credentials in it
 	const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((r) => r.test(value)).length;
 	return named ? classes >= 1 : value.length >= 16 && classes >= 3;
 }
@@ -132,10 +142,15 @@ export class Firewall {
 				return this.placeholder(m);
 			});
 		}
-		out = out.replace(ASSIGNMENT, (m, name, value) => {
+		out = out.replace(QUOTED, (m, quote, value) => {
 			if (!looksSecret(value, true)) return m;
 			this.count("secret");
-			return m.slice(0, m.length - value.length) + this.placeholder(value);
+			return m.slice(0, m.length - value.length - 1) + this.placeholder(value) + quote;
+		});
+		out = out.replace(LINE, (m, head, value) => {
+			if (!looksSecret(value, true)) return m;
+			this.count("secret");
+			return head + this.placeholder(value) + m.slice(head.length + value.length);
 		});
 		for (const [real, fake, kind] of this.swaps) {
 			if (out.includes(real)) {

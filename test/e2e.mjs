@@ -12,7 +12,8 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BIN = join(here, "..", "bin", "obscurify-code.mjs");
-const root = mkdtempSync(join(tmpdir(), "oc-e2e-"));
+// E2E_ROOT=~/Work runs it where real projects live, so context files above the project count.
+const root = mkdtempSync(join(process.env.E2E_ROOT ?? tmpdir(), "oc-e2e-"));
 const project = join(root, "acme-canary-project");
 const agentDir = join(root, "agent");
 const record = join(root, "requests.jsonl");
@@ -49,6 +50,15 @@ writeFileSync(join(project, ".env"), `API_TOKEN=${CANARY.apiToken}\nDB_PASSWORD=
 writeFileSync(join(project, "secrets.json"), `${JSON.stringify({ database: { host: "db", db_password: CANARY.jsonPassword } }, null, 2)}\n`);
 writeFileSync(join(project, "package.json"), `{\n  "name": "acme",\n  "version": "1.0.0",\n  "author": "${CANARY.gitName} <${CANARY.email}>"\n}\n`);
 writeFileSync(join(project, "Dockerfile"), "FROM node:22\nWORKDIR /workspace\nCOPY . .\n");
+// Ordinary auth code, full of secret-sounding names and no secrets: must reach the model as is.
+const AUTH_JS = `const maxTokens = contextWindow - reserve;
+const token = await getAccessToken(code);
+headers.authorization = \`Bearer \${token}\`;
+const PASSWORD_FIELD = "password_confirmation";
+const apiKey = process.env.OPENAI_API_KEY;
+module.exports = { tokenizer: "cl100k_base", maxTokensField: "max_tokens", apiKeyEnv: "$OPENAI_API_KEY", tokenType: "accessToken" };
+`;
+writeFileSync(join(project, "auth.js"), AUTH_JS);
 writeFileSync(join(project, "config.js"), `// deploy token: ${CANARY.github}\nconst key = "${CANARY.apiToken}";\nmodule.exports = { key };\n`);
 
 
@@ -166,6 +176,11 @@ try {
 		check(wordHits.length === 0, `never sent: ${name}${wordHits.length ? ` (in ${wordHits.length} requests: …${excerpt(seen(wordHits[0]), re ?? value)}…)` : ""}`);
 	}
 	check(reqs.every((r) => r.raw.includes("/obscured/project")), "the model sees the project as /obscured/project");
+	const authSent = JSON.stringify(AUTH_JS).slice(1, -1);
+	check(reqs.some((r) => r.raw.includes(authSent) || JSON.stringify(r.body).includes(authSent)), "ordinary auth code reaches the model byte for byte (no false positives)");
+	const userCI = new RegExp(`(?<![A-Za-z0-9_])${userInfo().username}(?![A-Za-z0-9_])`, "i");
+	const userHits = reqs.filter((r) => userCI.test(JSON.stringify(r.body).replace(/\\[ntr]/g, " ")));
+	check(userHits.length === 0, `the user name never appears in any case${userHits.length ? ` (…${excerpt(JSON.stringify(userHits[0].body), userCI)}…)` : ""}`);
 	check(reqs.some((r) => r.raw.includes('\\n    \\"db_password\\": \\"OBSC_SECRET_')), "a pretty-printed JSON file reaches the model in its own layout, its secret replaced");
 	const skillHits = sharedSkillNames.filter((n) => reqs.some((r) => r.raw.includes(`/.agents/skills/${n}/`)));
 	check(skillHits.length === 0, `none of the ${sharedSkillNames.length} skills in ~/.agents/skills was sent${skillHits.length ? ` (sent: ${skillHits.slice(0, 5).join(", ")})` : ""}`);

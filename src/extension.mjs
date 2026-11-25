@@ -216,7 +216,10 @@ export default function obscurify(pi) {
 				const skills = (o.skills ?? []).map((s) => s.filePath ?? s.path ?? s.name);
 				context = [`Sent with every request (paths shown real here):`, ...files.map((p) => `  context: ${p}`), ...skills.map((p) => `  skill: ${p}`)].join("\n");
 				if (!files.length && !skills.length) context = "No context files or skills are sent.";
-			} catch {}
+			} catch {
+				context = "Couldn't list the context files and skills sent with each request; check /wire.";
+			}
+			if (!context) context = "Couldn't list the context files and skills sent with each request; check /wire.";
 			ctx.ui.notify(
 				[
 					`Route: ${privacyLabel(ctx.model)}`,
