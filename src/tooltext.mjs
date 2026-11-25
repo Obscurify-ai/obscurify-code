@@ -47,7 +47,7 @@ function toolsSection(tools) {
 		"You may write several blocks in one reply. After your last block, stop: the results come back in the next message as <tool_result> blocks. Never write a <tool_result> yourself, and don't put a block inside a code fence.",
 		"",
 		"Available tools, with a JSON Schema for each one's arguments:",
-		JSON.stringify(list, null, 1),
+		JSON.stringify(list),
 	].join("\n");
 }
 
