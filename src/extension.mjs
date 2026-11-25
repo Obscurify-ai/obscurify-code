@@ -120,7 +120,7 @@ export default function obscurify(pi) {
 	installEdge();
 
 	const applyTor = () => {
-		edge.tor = S.tor ? { dispatcher: torDispatcher(S.torProxy), rewrite: (url) => (url.startsWith(PROXY_URL) ? TOR_PROXY_URL + url.slice(PROXY_URL.length) : url) } : undefined;
+		edge.tor = S.tor ? { dispatcher: torDispatcher(S.torProxy), rewrite: (url) => (url.startsWith(`${PROXY_URL}/v1`) ? TOR_PROXY_URL + url.slice(PROXY_URL.length) : url) } : undefined;
 	};
 	applyTor();
 
@@ -133,7 +133,8 @@ export default function obscurify(pi) {
 		catalogue,
 		auditFile: join(ownDir(), "tee-audit.jsonl"),
 		onReport: (r) => {
-			if (r.kind === "receipt" && !r.ok) notify(`Encrypted mode stopped: the receipt for ${r.id} did not verify (${r.detail}). Nothing more is sent encrypted this run.`, "error");
+			if (r.kind === "receipt" && r.ok === null) notify(`Couldn't fetch the receipt for ${r.id} (${r.detail}), so that reply is unchecked. Encrypted mode goes on; the next receipts are checked as usual.`, "warning");
+			if (r.kind === "receipt" && r.ok === false) notify(`Encrypted mode stopped: the receipt for ${r.id} did not verify (${r.detail}). Nothing more is sent encrypted this run.`, "error");
 			if (uiCtx) status(uiCtx);
 		},
 	});
@@ -182,7 +183,7 @@ export default function obscurify(pi) {
 		if (tee.stopped()) return "ENCRYPTED MODE STOPPED (receipt failed)";
 		if (!s.attested) return "enclave checked before each request";
 		const release = s.lastRelease === "pass" ? "release approved" : "release NOT checked";
-		return `enclave verified (${release}) · receipts ${s.receiptsOk}/${s.receipts}${s.pending ? ` +${s.pending} checking` : ""}`;
+		return `enclave verified (${release}) · receipts ${s.receiptsOk}/${s.receipts}${s.unchecked ? ` (${s.unchecked} not fetched)` : ""}${s.pending ? ` +${s.pending} checking` : ""}`;
 	};
 
 	const status = (ctx) => {
@@ -201,8 +202,10 @@ export default function obscurify(pi) {
 		if (ctx.model?.provider !== "obscurify-private") return;
 		const key = await ctx.modelRegistry.getApiKeyForProvider("obscurify-private").catch(() => undefined);
 		const state = await ensureProxy(key, { tor: S.tor, socks: S.torProxy, walletDir: ownDir() });
-		torProxyProblem = S.tor && (state === "missing" || state === "unreachable") ? `Unlinkable sessions over Tor need the unlinkable-inference proxy running behind Tor, and it ${state === "missing" ? "isn't installed" : "didn't start (it needs a build with SOCKS support to reach Tor)"}. Use /tor off, or the plain obscurify provider over Tor.` : undefined;
+		const reason = { missing: "isn't installed", unreachable: "didn't start (it needs a build with SOCKS support to reach Tor)", "wrong-server": `can't start: another proxy already listens on ${TOR_PROXY_URL} and it doesn't go to the onion address (set OBSCURIFY_TOR_PROXY_PORT to use another port)` }[state];
+		torProxyProblem = S.tor && reason ? `Unlinkable sessions over Tor need the unlinkable-inference proxy running behind Tor, and it ${reason}. Use /tor off, or the plain obscurify provider over Tor.` : undefined;
 		if (torProxyProblem) return notify(torProxyProblem, "error");
+		if (state === "wrong-server") notify(`The proxy on ${PROXY_URL} talks to another server, not ${ORIGIN}; unlinkable requests would go there.`, "warning");
 		if (state === "missing") notify("Unlinkable sessions need the local proxy: cargo install unlinkable-inference-cli (or pick the plain `obscurify` provider with /model).", "warning");
 		else if (state === "unreachable") notify("unlinkable-inference started but isn't answering on its port yet.", "warning");
 		else if (state === "started" && S.tor) notify("Started the unlinkable proxy behind Tor. It has its own wallet (separate from the direct one), topped up from your account over Tor.", "info");
@@ -291,6 +294,9 @@ export default function obscurify(pi) {
 	pi.on("tool_call", (event, ctx) => {
 		if (S.firewall) firewall(ctx).rehydrateInput(event.input);
 		if (S.sandbox && sandboxAvailable()) {
+			if (inside(ctx.cwd, homedir()) && ["read", "write", "edit", "ls", "grep", "find"].includes(event.toolName)) {
+				return { block: true, reason: `Blocked by the obscurify-code sandbox: the project is ${ctx.cwd}, which holds your whole home, so it can't be fenced. Open a project folder instead, or the user can turn the sandbox off with /sandbox off.` };
+			}
 			const why = fence(event.toolName, event.input, { cwd: ctx.cwd, readRoots: [getPackageDir(), join(agentDir(), "npm"), join(agentDir(), "git")] });
 			if (why) return { block: true, reason: why };
 		}
@@ -319,6 +325,9 @@ export default function obscurify(pi) {
 			if (S.sandboxExplicit) throw new Error("The sandbox is on but bubblewrap (bwrap) isn't installed, so this command was not run. Install bubblewrap, or the user can turn the sandbox off with /sandbox off.");
 			return c;
 		}
+		// With the project at (or above) your home, the jail would hand the whole home back.
+		const home = homedir();
+		if (inside(c.cwd, home)) throw new Error(`The sandbox can't protect your home when the project is ${c.cwd}: open a project folder instead, or the user can turn the sandbox off with /sandbox off.`);
 		const network = S.sandboxNetwork && !S.tor; // the model's shell doesn't go through Tor
 		return { command: jail(c.command, { cwd: c.cwd, network, cacheDir: join(ownDir(), "sandbox-cache") }), cwd: c.cwd, env: jailEnv(c.env) };
 	};

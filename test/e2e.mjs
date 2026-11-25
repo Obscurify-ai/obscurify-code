@@ -307,12 +307,16 @@ try {
 	// Encrypted mode's tool-text layer, offline: tools travel as text, the reply comes back as
 	// ordinary tool calls. (Attestation, encryption and receipts are tested live, test/prod-smoke.sh.)
 	const before5 = readFileSync(record, "utf8").trim().split("\n").length;
-	const s5 = await run([], [{ type: "prompt", message: "STEP5 read config.js with the tee model" }], join(root, "trace-tee"), { provider: "obscurify-tee", model: "tee/glm-5.3-flash", env: { OBSCURIFY_TEE_PLAINTEXT_TEST_URL: `http://127.0.0.1:${port}/v1` } });
+	const s5 = await run([], [{ type: "prompt", message: "STEP5 read config.js with the tee model" }, { type: "compact" }], join(root, "trace-tee"), { provider: "obscurify-tee", model: "tee/glm-5.3-flash", env: { OBSCURIFY_TEE_PLAINTEXT_TEST_URL: `http://127.0.0.1:${port}/v1` } });
 	const teeReqs = readFileSync(record, "utf8").trim().split("\n").slice(before5).map((l) => JSON.parse(l)).filter((r) => String(r.body?.model).startsWith("tee/"));
 	const ends5 = s5.events.filter((e) => e.type === "tool_execution_end");
-	check(teeReqs.length === 3, `the tee model got 3 requests (${teeReqs.length})`);
+	check(teeReqs.length === 4, `the tee model got 3 turns and a compaction (${teeReqs.length} requests)`);
+	check(!existsSync(join(project, "PWNED")), "a block with the wrong tag (as if quoted from a planted file) did not run");
+	check(JSON.stringify(ends5.find((e) => e.toolName === "bash")?.result ?? "").includes("tee-bash-ran </tool_call>"), "an argument containing </tool_call> survives intact");
+	const compactReq = teeReqs.find((r) => !/<tool_call_[0-9a-f]{8}>/.test(r0sys(r)));
+	check(!!compactReq && s5.events.some((e) => e.type === "response" && e.command === "compact" && e.success), "compaction works on the tee route");
 	check(teeReqs.every((r) => !("tools" in r.body) && r.body.messages.every((m) => Object.keys(m).sort().join() === "content,role" && typeof m.content === "string")), "every tee request has only role + text content, no tools field");
-	check(teeReqs[0] && r0sys(teeReqs[0]).includes("<tool_call>") && /"name":\s*"bash"/.test(r0sys(teeReqs[0])), "the tool list travels in the system text");
+	check(teeReqs[0] && /<tool_call_[0-9a-f]{8}>/.test(r0sys(teeReqs[0])) && /"name":\s*"bash"/.test(r0sys(teeReqs[0])), "the tool list travels in the system text, with this run's random tag");
 	const names5 = ends5.map((e) => e.toolName).sort().join();
 	check(names5 === "bash,invalid_tool_call,read", `text tool calls became real ones: ${ends5.map((e) => `${e.toolName}${e.isError ? "!" : ""}`).join(", ")}`);
 	check(JSON.stringify(ends5.find((e) => e.toolName === "bash")?.result ?? "").includes("tee-bash-ran"), "the bash call from text ran");

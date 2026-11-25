@@ -33,6 +33,12 @@ No account yet? Run `npx -y @obscurify/cli signup`. It makes the account code on
 
 ### Package or launcher?
 
+In your main pi, the package changes how every session behaves:
+- personal skills and `AGENTS.md` files outside the project stop going into prompts
+- the model's shell runs jailed and offline by default
+
+`/privacy share-context on` and `/sandbox net on` (or `/sandbox off`) undo those.
+
 The extension does the same work either way. The launcher adds only what an extension can't do, because those things happen before pi loads extensions:
 - a separate config directory, so your logins, sessions and settings stay apart from your normal pi
 - pi's install report and version check switched off in the environment, not just blocked when they happen
@@ -58,9 +64,18 @@ Other pi providers still work, and the firewall, sandbox and Tor apply to them t
 
 1. **Attests.** Asks for the enclave's attestation, bound to a fresh random nonce, and verifies it with [tee-verify](https://github.com/Obscurify-ai/tee-verify). That covers the nonce binding, Intel's DCAP signature on the TDX quote, the measured gateway code, and the release approved on Base. Nothing is sent if any check fails. In practice this takes about 0.7 seconds.
 2. **Encrypts.** Encrypts every message to the attested key: secp256k1 ECDH, HKDF-SHA256, AES-256-GCM. It refuses to send a request unless every message is only a role and encrypted content, with no `tools` field. A broken encryption step can never fall back to a plain request.
-3. **Decrypts and checks.** Decrypts the reply stream, then fetches the reply's receipt and verifies it. The checks: the enclave's signature, and hashes of the exact bytes sent and received. A receipt that fails stops encrypted mode for the rest of the run.
+3. **Decrypts and checks.** Decrypts the reply stream, then fetches the reply's receipt and verifies it. The checks: the enclave's signature, and hashes of the exact bytes sent and received.
+   - A receipt that arrives and fails stops encrypted mode for the rest of the run.
+   - A receipt that can't be fetched (a network problem, retried for about a minute) leaves that reply marked unchecked in the footer.
 
-**Tools as text.** Obscurify's server refuses tools in encrypted requests, and the enclave's gateway only encrypts message content. So obscurify-code sends tools as text: the tool list goes into the encrypted system message, the model writes `<tool_call>` blocks in its encrypted reply, and results go back as `<tool_result>` blocks. pi and your other extensions see ordinary tool calls. A block that isn't valid JSON comes back to the model as a failed tool call, so it can try again.
+**Tools as text.** Obscurify's server refuses tools in encrypted requests, and the enclave's gateway only encrypts message content. So obscurify-code sends tools as text:
+- the tool list goes into the encrypted system message
+- the model writes tool-call blocks in its encrypted reply
+- results go back as `<tool_result>` blocks
+
+pi and your other extensions see ordinary tool calls.
+
+The call tag carries a random part that changes every run, such as `<tool_call_9f3k2a1b>`. A block quoted from a file or a web page can't turn into a real call, and arguments that contain the tag text can't cut a call short. A block that isn't valid JSON comes back to the model as a failed tool call, so it can try again.
 
 **Limits:**
 - Text only: no images.
@@ -118,7 +133,10 @@ On disk nothing changes: sessions keep the real text. The same secret gets the s
 `/tor on` (or `--tor`, or `OBSCURIFY_TOR=1`) sends every request the process makes through the Tor SOCKS proxy at `127.0.0.1:9050`. That includes model calls, attestations and receipts, and funding. Obscurify is reached at its onion address, so there's no exit node, no DNS lookup and no TLS certificate pointing at obscurify.ai.
 
 - Tested under `strace`, the process then connects to nothing but Tor's port. If Tor isn't running, nothing goes out. `/tor check` asks check.torproject.org whether requests really leave through Tor.
-- Unlinkable sessions over Tor use a second proxy instance behind Tor, on port 8898, with its own wallet. It is pinned to the keyset the direct proxy already trusts. This needs an `unlinkable-inference` build with SOCKS support; the current release can't reach Tor and is refused at once, with the reason.
+- Unlinkable sessions over Tor use a second proxy instance behind Tor, on port 18898 (`OBSCURIFY_TOR_PROXY_PORT`), with its own wallet.
+  - It is pinned to the keyset the direct proxy already trusts.
+  - A proxy already listening on that port is used only if its own status says it talks to the onion address. Anything else there is refused, so it can't carry "Tor" traffic in the clear.
+  - This needs an `unlinkable-inference` build with SOCKS support. The current release can't reach Tor, and is refused at once, with the reason.
 - The model's shell commands don't go through Tor, so with Tor on the sandbox runs them without network.
 - `OBSCURIFY_TOR_PROXY` points at another SOCKS proxy.
 
@@ -132,6 +150,8 @@ On by default when bubblewrap is installed. The model's shell commands run in a 
 It doesn't get your SSH or GPG agent, session bus, Docker socket, or environment variables with secret-looking names. It has **no network by default**: with network on, the jail shares this machine's loopback, so local services would be reachable from the model's shell. Those include the unlinkable proxy, a browser's debugging port, and dev servers. `/sandbox net on` allows it anyway.
 
 The file tools (`read`, `write`, `edit`, `ls`, `grep`, `find`) are fenced to the project and `/tmp`, following symlinks. Your own `!` commands are not sandboxed.
+
+If the project is your home directory, or holds it, the model's shell and file tools are refused: there's nothing to fence it from. The package caches are writable from the jail, so jailed code could plant something a later unjailed build picks up from the cache.
 
 `/sandbox off` (or `--no-sandbox`) turns it off. Without bubblewrap the footer says `NO SANDBOX`. If you asked for the sandbox explicitly (`/sandbox on` or `OBSCURIFY_SANDBOX=1`) and bubblewrap is missing, shell commands are refused instead of run unjailed.
 

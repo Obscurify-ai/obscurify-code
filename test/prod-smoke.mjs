@@ -1,11 +1,15 @@
 // Live: one real coding turn on each route against obscurify.ai, in a throwaway repo with a
-// canary secret, plus Tor and /fund. Costs a few cents; opens one unpaid voucher order (it
-// expires on its own) in a temporary wallet file.
+// canary secret, plus encrypted compaction, Tor and /fund. Model costs are cents; it opens one
+// unpaid voucher order (it expires on its own) in a temporary wallet file.
 //   OBSCURIFY_API_KEY=sk-obs1_... node test/prod-smoke.mjs          (Tor parts need Tor on 9050)
 //   SKIP_TOR=1 to leave Tor out
+//   TOR_WALLET_TEST=1 also runs unlinkable sessions over Tor. That starts a proxy behind Tor with
+//   its own wallet and moves account balance into it (its refill amount, a few dollars). The
+//   test stops that proxy afterwards and keeps the wallet in
+//   ~/.local/share/obscurify-code/recovered/ (it needs an unlinkable-inference with SOCKS support).
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -62,6 +66,39 @@ check(count("attestation").every((e) => e.ok && e.checks.approved_release === "p
 check(count("reply").every((e) => e.route === "e2ee" && e.receipt), "tee: every reply came back on the e2ee route with a receipt");
 check(count("receipt").length === count("reply").length && count("receipt").every((e) => e.ok && e.checks.request_bytes === "pass" && e.checks.reply_bytes === "pass"), `tee: ${count("receipt").length} receipts verified (request and reply bytes)`);
 
+// Encrypted compaction: pi's summary call goes through the encrypted route too, receipt checked.
+{
+	const before = existsSync(audit) ? readFileSync(audit, "utf8").trim().split("\n").length : 0;
+	writeFileSync(join(root, "agent", "settings.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(root, "agent", "settings.json"), "utf8")), compaction: { keepRecentTokens: 0 } }));
+	const rpc = spawn(process.execPath, [BIN, "--mode", "rpc", "--provider", "obscurify-tee", "--model", "tee/glm-5.3-flash"], { cwd: repo, env: { ...env, OBSCURIFY_SANDBOX: "0" }, stdio: ["pipe", "pipe", "ignore"] });
+	let b = "";
+	const seen = [];
+	rpc.stdout.on("data", (d) => {
+		b += d;
+		let i;
+		while ((i = b.indexOf("\n")) >= 0) {
+			const l = b.slice(0, i);
+			b = b.slice(i + 1);
+			if (l.trim()) seen.push(JSON.parse(l));
+		}
+	});
+	const until = async (test, ms) => {
+		const t = Date.now() + ms;
+		while (Date.now() < t && !seen.some(test)) await new Promise((r) => setTimeout(r, 300));
+		return seen.find(test);
+	};
+	await new Promise((r) => setTimeout(r, 3000));
+	rpc.stdin.write(`${JSON.stringify({ id: "p", type: "prompt", message: "Read lib.js and tell me the value of answer in one short sentence." })}\n`);
+	await until((e) => e.type === "agent_settled", 180_000);
+	rpc.stdin.write(`${JSON.stringify({ id: "c", type: "compact" })}\n`);
+	const done = await until((e) => e.type === "response" && e.command === "compact", 180_000);
+	rpc.stdin.end();
+	await new Promise((r) => rpc.on("exit", r));
+	const after = readFileSync(audit, "utf8").trim().split("\n").slice(before).map((l) => JSON.parse(l));
+	const receipts = after.filter((e) => e.kind === "receipt");
+	check(done?.success && after.filter((e) => e.kind === "request").every((e) => e.sealed) && receipts.length >= 2 && receipts.every((e) => e.ok), `tee: a turn and its compaction, all sealed, ${receipts.length} receipts verified${done?.success ? "" : ` (compact: ${done?.error})`}`);
+}
+
 // Tor: only the SOCKS port, no DNS.
 if (!process.env.SKIP_TOR) {
 	for (const [provider, model] of [routes[0], routes[2]]) {
@@ -71,8 +108,25 @@ if (!process.env.SKIP_TOR) {
 		const other = inet.filter((l) => !/htons\(9050\)/.test(l) && !/inet_addr\("127\./.test(l));
 		check(out.includes("/obscured/project") && inet.length > 0 && other.length === 0, `${provider} over Tor: answered, and connected only to Tor (${inet.length} connects${other.length ? `, others: ${other[0]}` : ""})`);
 	}
-	const out = print("obscurify-private", "deepseek/deepseek-v4.1-flash", "Reply with the word ready.", { OBSCURIFY_TOR: "1" });
-	check(/ready/i.test(out) || /SOCKS support/.test(out), `obscurify-private over Tor: ${/ready/i.test(out) ? "answered through the proxy behind Tor" : "refused at once with the reason (proxy without SOCKS support)"}`);
+	if (process.env.TOR_WALLET_TEST) {
+		const out = print("obscurify-private", "deepseek/deepseek-v4.1-flash", "Reply with the word ready.", { OBSCURIFY_TOR: "1" });
+		const st = await fetch("http://127.0.0.1:18898/_unlinkable/status").then((r) => r.json(), () => undefined);
+		check(/ready/i.test(out) ? st?.server?.endsWith(".onion") : /SOCKS support/.test(out), `obscurify-private over Tor: ${/ready/i.test(out) ? `answered through the proxy behind Tor (its server: ${st?.server})` : "refused at once with the reason (proxy without SOCKS support)"}`);
+		// Stop the proxy this test started and keep its wallet (it holds account balance).
+		for (const line of execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" }).split("\n")) {
+			if (line.includes("unlinkable-inference") && line.includes(root)) process.kill(Number(line.trim().split(/\s+/)[0]));
+		}
+		const w = join(root, "agent", "obscurify-code", "tor-wallet.json");
+		if (existsSync(w)) {
+			const keep = join(homedir(), ".local", "share", "obscurify-code", "recovered");
+			mkdirSync(keep, { recursive: true, mode: 0o700 });
+			const dest = join(keep, `tor-wallet-smoke-${Date.now()}.json`);
+			writeFileSync(dest, readFileSync(w), { mode: 0o600 });
+			console.log(`     the Tor proxy's wallet (account balance moved into it) is kept at ${dest}`);
+		}
+	} else {
+		console.log("skip unlinkable over Tor (TOR_WALLET_TEST=1 runs it; it moves balance into a separate wallet)");
+	}
 }
 
 // /fund: open an order (unpaid) and see it in status.

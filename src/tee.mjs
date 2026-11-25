@@ -60,7 +60,7 @@ export function assertSealed(bodyText) {
  */
 export function createTeeRoute({ origin, catalogue, onReport, auditFile }) {
 	let stopped; // set when a receipt fails: no more encrypted requests this run
-	const stats = { attested: 0, receipts: 0, receiptsOk: 0, pending: 0, lastRelease: undefined };
+	const stats = { attested: 0, receipts: 0, receiptsOk: 0, unchecked: 0, pending: 0, lastRelease: undefined };
 	const inflight = new Set();
 	// A local record of each check (no content): what was verified, when, for which receipt.
 	const audit = (entry) => {
@@ -91,17 +91,27 @@ export function createTeeRoute({ origin, catalogue, onReport, auditFile }) {
 	async function checkReceipt({ receiptId, model, raw, plain, att, auth }) {
 		stats.pending++;
 		try {
+			// Fetching can fail for reasons that say nothing about the reply (a Tor circuit, a
+			// deploy): retry those, and if the receipt never arrives, count the reply as
+			// unchecked. Only a receipt that arrives and fails verification stops encrypted mode.
 			let receipt;
-			for (let i = 0; i < 15; i++) {
-				const r = await fetch(`${origin()}/v1/tee/receipts/${encodeURIComponent(receiptId)}?model=${encodeURIComponent(model)}`, { headers: { authorization: auth } });
-				if (r.ok) {
-					receipt = await r.text();
-					break;
+			let lastErr = "the receipt never appeared";
+			for (let i = 0; i < 20 && !receipt; i++) {
+				if (i) await new Promise((ok) => setTimeout(ok, Math.min(2000 * i, 8000)));
+				try {
+					const r = await fetch(`${origin()}/v1/tee/receipts/${encodeURIComponent(receiptId)}?model=${encodeURIComponent(model)}`, { headers: { authorization: auth }, signal: AbortSignal.timeout(30_000) });
+					if (r.ok) receipt = await r.text();
+					else lastErr = `HTTP ${r.status}`;
+				} catch (e) {
+					lastErr = e.cause?.message ?? e.message;
 				}
-				if (![404, 502, 503].includes(r.status)) throw new Error(`HTTP ${r.status}`);
-				await new Promise((ok) => setTimeout(ok, 2000));
 			}
-			if (!receipt) throw new Error("the receipt never appeared");
+			if (!receipt) {
+				stats.unchecked++;
+				audit({ kind: "receipt", model, id: receiptId, ok: null, detail: `not fetched: ${lastErr}` });
+				onReport?.({ kind: "receipt", ok: null, model, id: receiptId, detail: lastErr });
+				return;
+			}
 			const rep = await verifyTeeReply(raw, receipt, att.text, att.nonce, `${origin()}/tee/pccs`, undefined, plain);
 			const bad = rep.checks.filter((c) => c.status !== "pass" && !(c.id === "approved_release" && c.status === "unchecked"));
 			stats.receipts++;

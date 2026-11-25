@@ -7,8 +7,16 @@
 // ordinary OpenAI request is turned into that form, and the model's text back into ordinary
 // tool calls, so pi (and every extension) sees a normal tool-calling model.
 
-const OPEN = "<tool_call>";
-const CLOSE = "</tool_call>";
+import { randomBytes } from "node:crypto";
+
+// The tags carry a random part, new for each run, that no file or web page can know: a block
+// quoted from a repo file (or a tool result) can't become a real call, and arguments that
+// happen to contain "</tool_call>" (this very file, say) can't cut a call short. The whole
+// history is written with the current tag on every request, so a resumed session stays
+// consistent; the tag changing between runs costs one prompt-cache miss.
+export const TAG = `tool_call_${randomBytes(4).toString("hex")}`;
+const OPEN = `<${TAG}>`;
+const CLOSE = `</${TAG}>`;
 
 const textOf = (content) => {
 	if (content == null) return "";
@@ -44,7 +52,7 @@ function toolsSection(tools) {
 		'{"name": "TOOL_NAME", "arguments": {"ARG": "VALUE"}}',
 		CLOSE,
 		"",
-		"You may write several blocks in one reply. After your last block, stop: the results come back in the next message as <tool_result> blocks. Never write a <tool_result> yourself, and don't put a block inside a code fence.",
+		`Use exactly that tag, ${OPEN}, and nothing else: blocks with any other tag are ignored. You may write several blocks in one reply. After your last block, stop: the results come back in the next message as <tool_result> blocks. Never write a <tool_result> yourself, and don't put a block inside a code fence.`,
 		"",
 		"Available tools, with a JSON Schema for each one's arguments:",
 		JSON.stringify(list),
@@ -103,6 +111,7 @@ export class ToolTextParser {
 	constructor(knownTools = []) {
 		this.known = new Set(knownTools);
 		this.buf = "";
+		this.all = "";
 		this.calls = [];
 		this.inCall = false;
 		this.sawCall = false;
@@ -110,6 +119,7 @@ export class ToolTextParser {
 
 	push(text) {
 		this.buf += text;
+		this.all += text;
 		let shown = "";
 		for (;;) {
 			if (!this.inCall) {
@@ -145,6 +155,11 @@ export class ToolTextParser {
 		if (this.inCall) this.calls.push(this.parse(this.buf)); // a reply cut off inside a block
 		else if (!this.sawCall) rest = this.buf;
 		this.buf = "";
+		// A model that falls back on its own native tool-call format (or quotes one) gets told the
+		// right tag and can try again; an untagged block never runs.
+		if (!this.calls.length && /<tool_call\b|<function_call\b|<\|tool_call/i.test(this.all)) {
+			this.calls.push({ name: "invalid_tool_call", arguments: { error: `Nothing ran: tool calls must be written as ${OPEN}{"name": ..., "arguments": {...}}${CLOSE}, with exactly that tag and JSON inside. Write the call again in that form.` } });
+		}
 		return { text: rest, calls: this.calls };
 	}
 

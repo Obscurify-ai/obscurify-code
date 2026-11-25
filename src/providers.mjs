@@ -84,7 +84,7 @@ export function registerProviders(pi) {
 	pi.registerProvider("obscurify-tee", provider(TEE_BASE, "Obscurify (encrypted, TEE)", fetchTeeModels, [{ ...toModel("tee/glm-5.3-flash", tee, tee.context, tee.price), reasoning: false, thinkingLevelMap: undefined }]));
 }
 
-const proxyUp = (url) => fetch(`${url}/_unlinkable/status`, { signal: AbortSignal.timeout(1500) }).then((r) => r.ok, () => false);
+const proxyStatus = (url) => fetch(`${url}/_unlinkable/status`, { signal: AbortSignal.timeout(1500) }).then((r) => (r.ok ? r.json() : undefined), () => undefined);
 
 /**
  * Starts `unlinkable-inference serve` if it isn't running. It keeps running after we exit, so
@@ -94,7 +94,11 @@ const proxyUp = (url) => fetch(`${url}/_unlinkable/status`, { signal: AbortSigna
  */
 export async function ensureProxy(apiKey, { tor, socks, walletDir } = {}) {
 	const url = tor ? TOR_PROXY_URL : PROXY_URL;
-	if (await proxyUp(url)) return "running";
+	// Something already listening is used only if it talks to the right server: on the Tor port,
+	// a proxy pointed at obscurify.ai directly would carry "Tor" traffic in the clear.
+	const want = tor ? ONION_ORIGIN : ORIGIN;
+	const running = await proxyStatus(url);
+	if (running) return running.server?.replace(/\/+$/, "") === want ? "running" : "wrong-server";
 	const bin = process.env.UNLINKABLE_BIN ?? "unlinkable-inference";
 	const env = { ...process.env, ...(apiKey && { OBSCURIFY_API_KEY: apiKey }) };
 	const args = ["serve"];
@@ -114,7 +118,8 @@ export async function ensureProxy(apiKey, { tor, socks, walletDir } = {}) {
 	});
 	if (!ok) return "missing";
 	for (let i = 0; i < 20; i++) {
-		if (await proxyUp(url)) return "started";
+		const st = await proxyStatus(url);
+		if (st) return st.server?.replace(/\/+$/, "") === want ? "started" : "wrong-server";
 		await new Promise((r) => setTimeout(r, 250));
 	}
 	return "unreachable";

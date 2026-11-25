@@ -10,7 +10,9 @@ import { getPackageDir } from "@earendil-works/pi-coding-agent";
 
 export const ONION = "obscurizgk4wr5bg5fatq5tedqszcjrbgkot6qw7tnip74bakp6oztid.onion";
 export const ONION_ORIGIN = `http://${ONION}`;
-export const TOR_PROXY_PORT = 8898; // unlinkable-inference behind Tor (8899 stays the direct one)
+// unlinkable-inference behind Tor (8899 stays the direct one). Whatever answers here is used only
+// if its own status says it talks to the onion address (see ensureProxy).
+export const TOR_PROXY_PORT = Number(process.env.OBSCURIFY_TOR_PROXY_PORT ?? 18898);
 
 const LOOPBACK = /^(127\.\d+\.\d+\.\d+|localhost|\[::1\]|::1)$/;
 
@@ -37,7 +39,8 @@ export function torDispatcher(proxyUrl) {
 	const emit = process.emitWarning;
 	process.emitWarning = () => {}; // undici calls SOCKS5 support experimental on first use
 	try {
-		cached = { url: proxyUrl, agent: new undici.Socks5ProxyAgent(proxyUrl.replace(/^socks5h:/, "socks5:")) };
+		// Building a circuit to an onion service often takes longer than undici's 5 s default.
+		cached = { url: proxyUrl, agent: new undici.Socks5ProxyAgent(proxyUrl.replace(/^socks5h:/, "socks5:"), { connectTimeout: 30_000 }) };
 	} finally {
 		process.emitWarning = emit;
 	}
