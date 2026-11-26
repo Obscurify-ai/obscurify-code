@@ -70,7 +70,9 @@ export function createFunding({ origin, apiKey, notify }) {
 		const lines = [`Order ${order.order_id}: pay ${amount ? `$${amount}` : "any amount"} with ${method.toUpperCase()}. No account is attached to it.`];
 		for (const [coin, address] of Object.entries(order.addresses ?? {})) {
 			const howMuch = order.amounts?.[coin];
-			lines.push("", `${coin}: ${howMuch ? `${howMuch} to ` : ""}${address}`, await qr(uri(coin, address, howMuch)));
+			// A code fence keeps the QR's columns in chat front ends; the link opens a wallet app on
+			// the same device (a phone can't scan its own screen).
+			lines.push("", `${coin}: ${howMuch ? `${howMuch} to ` : ""}\`${address}\``, `[Open in a wallet app](${uri(coin, address, howMuch)})`, "```", await qr(uri(coin, address, howMuch)), "```");
 		}
 		lines.push("Waiting for the payment here; /fund status shows where it is. You can quit: the next start picks it up.");
 		watch(order.order_id);

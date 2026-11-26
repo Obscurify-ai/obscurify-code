@@ -4,6 +4,7 @@
 // which account a chat came from or link it to your other chats).
 
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TEE_BASE } from "./tee.mjs";
 import { ONION_ORIGIN, TOR_PROXY_PORT } from "./tor.mjs";
@@ -77,11 +78,25 @@ function provider(baseUrl, label, refresh = fetchModels, models = Object.entries
 	};
 }
 
-export function registerProviders(pi) {
-	pi.registerProvider("obscurify", provider(BASE_URL, "Obscurify.ai"));
-	pi.registerProvider("obscurify-private", provider(`${PROXY_URL}/v1`, "Obscurify (unlinkable)"));
+/**
+ * Registers the providers, except any the user's models.json already defines (their setup wins: a
+ * pi that already talks to Obscurify keeps its own provider, models and key). The key source of an
+ * existing `obscurify` entry (an env var, a `!command`, a literal) is reused for the others, so the
+ * encrypted route works wherever the plain one does.
+ */
+export function registerProviders(pi, agentDir) {
+	let existing = {};
+	try {
+		existing = JSON.parse(readFileSync(join(agentDir, "models.json"), "utf8")).providers ?? {};
+	} catch {}
+	const apiKey = existing.obscurify?.apiKey ?? existing["obscurify-private"]?.apiKey ?? "$OBSCURIFY_API_KEY";
+	const add = (name, config) => {
+		if (!existing[name]) pi.registerProvider(name, { ...config, apiKey });
+	};
+	add("obscurify", provider(BASE_URL, "Obscurify.ai"));
+	add("obscurify-private", provider(`${PROXY_URL}/v1`, "Obscurify (unlinkable)"));
 	const tee = { name: "GLM 5.3 Flash (TEE)", context: 1048576, price: [0.195, 0.5] };
-	pi.registerProvider("obscurify-tee", provider(TEE_BASE, "Obscurify (encrypted, TEE)", fetchTeeModels, [{ ...toModel("tee/glm-5.3-flash", tee, tee.context, tee.price), reasoning: false, thinkingLevelMap: undefined }]));
+	add("obscurify-tee", provider(TEE_BASE, "Obscurify (encrypted, TEE)", fetchTeeModels, [{ ...toModel("tee/glm-5.3-flash", tee, tee.context, tee.price), reasoning: false, thinkingLevelMap: undefined }]));
 }
 
 const proxyStatus = (url) => fetch(`${url}/_unlinkable/status`, { signal: AbortSignal.timeout(1500) }).then((r) => (r.ok ? r.json() : undefined), () => undefined);
@@ -164,14 +179,22 @@ function thinkingLevels(effort) {
 /** The privacy line for a model: how the request travels and what the model's route promises. */
 export function privacyLabel(model) {
 	if (!model) return "no model";
-	const route = model.provider === "obscurify-private" ? "unlinkable" : model.provider === "obscurify" ? "account key" : model.provider === "obscurify-tee" ? "encrypted to enclave (account key)" : `${model.provider} (not Obscurify)`;
+	// By where requests go, not the provider's name: a user's own "obscurify" may point at the proxy.
+	const url = String(model.baseUrl ?? "");
+	const route = url.startsWith(TEE_BASE)
+		? "encrypted to enclave (account key)"
+		: url.startsWith(PROXY_URL) || url.startsWith(TOR_PROXY_URL)
+			? "unlinkable"
+			: url.startsWith(BASE_URL) || url.startsWith(ORIGIN)
+				? "account key"
+				: `${model.provider} (not Obscurify)`;
 	const info = catalogue.get(model.id);
 	const bits = [route];
-	if (model.provider === "obscurify-tee") {
+	if (url.startsWith(TEE_BASE)) {
 		// The TEE layer's own line (attestation and receipts) is added by the extension.
 	} else if (info?.e2ee) bits.push("TEE host, sent unencrypted (use obscurify-tee to encrypt)");
 	else if (info?.categories.includes("Zero retention")) bits.push("zero retention");
-	else if (model.provider.startsWith("obscurify")) bits.push("provider's own retention");
+	else if (!route.includes("not Obscurify")) bits.push("provider's own retention");
 	if (/uncensored|abliterat|heretic/.test(model.id)) bits.push("uncensored");
 	return bits.join(" · ");
 }

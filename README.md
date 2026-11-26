@@ -39,6 +39,11 @@ In your main pi, the package changes how every session behaves:
 
 `/privacy share-context on` and `/sandbox net on` (or `/sandbox off`) undo those.
 
+**Living alongside an existing setup:**
+- If your `models.json` already defines `obscurify` or `obscurify-private`, the extension leaves those alone, and the encrypted provider reuses their key source (an env var, a `!command`, or the key itself).
+- The footer names the route by where requests actually go, so an `obscurify` provider pointed at the unlinkable proxy shows as unlinkable.
+- A host name that is also a command or a skill on the machine is not swapped out.
+
 The extension does the same work either way. The launcher adds only what an extension can't do, because those things happen before pi loads extensions:
 - a separate config directory, so your logins, sessions and settings stay apart from your normal pi
 - pi's install report and version check switched off in the environment, not just blocked when they happen
@@ -190,7 +195,9 @@ The unlinkable proxy then turns that balance into its own session vouchers. The 
 | `UNLINKABLE_URL`, `UNLINKABLE_BIN` | Where the unlinkable proxy listens (default `http://127.0.0.1:8899`) and which binary to start |
 | `OBSCURIFY_WALLET` | Where `/fund` keeps vouchers (shared with `@obscurify/cli`) |
 
-`/tor`, `/sandbox` and `/privacy share-context` are saved in `obscurify-code/settings.json` in pi's agent directory. Environment variables override them for one run.
+`/tor`, `/sandbox` and `/privacy share-context` change the current session only, so one chat can't flip every agent that shares the config. Add `default` (`/tor on default`) to also save it in `obscurify-code/settings.json` in pi's agent directory, for new sessions. Environment variables override the saved settings for one run.
+
+Each session's privacy state is also written to `obscurify-code/status/<session id>.json`, for front ends that can't show pi's footer. pi-acp is one of those, and the Agents app reads the file through its relay.
 
 ## Tests
 

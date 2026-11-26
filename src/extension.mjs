@@ -33,10 +33,32 @@ function installKey() {
 	const file = join(ownDir(), "firewall.key");
 	if (!existsSync(file)) {
 		mkdirSync(ownDir(), { recursive: true, mode: 0o700 });
-		writeFileSync(file, randomBytes(32).toString("hex"), { mode: 0o600 });
-		chmodSync(file, 0o600);
+		// Exclusive create: agents starting at once must all end up with the same key.
+		try {
+			writeFileSync(file, randomBytes(32).toString("hex"), { mode: 0o600, flag: "wx" });
+			chmodSync(file, 0o600);
+		} catch (e) {
+			if (e.code !== "EEXIST") throw e;
+		}
 	}
-	return readFileSync(file, "utf8").trim();
+	for (let i = 0; i < 20; i++) {
+		const k = readFileSync(file, "utf8").trim();
+		if (k.length === 64) return k;
+		execFileSync("sleep", ["0.05"]); // another process is between create and write
+	}
+	throw new Error(`${file} is not a 64-hex key`);
+}
+
+/** A host name that is also a command or a skill (this machine is "omarchy", and so are its tools): not swapped. */
+function hostIsAWord(host) {
+	if (!host) return true;
+	const dirs = (process.env.PATH ?? "").split(":").filter(Boolean);
+	for (const d of dirs) {
+		try {
+			if (readdirSync(d).some((f) => f === host || f.startsWith(`${host}-`))) return true;
+		} catch {}
+	}
+	return [join(homedir(), ".agents", "skills", host), join(agentDir(), "skills", host)].some((p) => existsSync(p));
 }
 
 const git = (cwd, ...args) => {
@@ -78,7 +100,7 @@ function buildFirewall(cwd, sessionId) {
 		cwd,
 		home: homedir(),
 		user: userName(),
-		host: hostname().split(".")[0],
+		host: hostIsAWord(hostname().split(".")[0]) ? "" : hostname().split(".")[0],
 		git: { name: git(cwd, "config", "user.name"), email: git(cwd, "config", "user.email") },
 		remotes,
 		secrets: knownSecrets(process.env, envFiles(cwd)),
@@ -124,7 +146,7 @@ export default function obscurify(pi) {
 	};
 	applyTor();
 
-	registerProviders(pi);
+	registerProviders(pi, agentDir());
 
 	let uiCtx; // the latest context with a UI, for reports that arrive between events
 	const notify = (msg, level = "info") => uiCtx?.hasUI && uiCtx.ui.notify(msg, level);
@@ -186,16 +208,45 @@ export default function obscurify(pi) {
 		return `enclave verified (${release}) · receipts ${s.receiptsOk}/${s.receipts}${s.unchecked ? ` (${s.unchecked} not fetched)` : ""}${s.pending ? ` +${s.pending} checking` : ""}`;
 	};
 
+	// The footer line, and the same state as a file per session for front ends that can't show a
+	// footer (the Agents app reads it through its relay: pi-acp drops extension status lines).
 	const status = (ctx) => {
 		uiCtx = ctx.hasUI ? ctx : uiCtx;
-		if (!ctx.hasUI) return;
 		const hidden = fw ? [...fw.hidden.values()].reduce((a, b) => a + b, 0) : 0;
 		const shield = S.firewall ? `firewall${hidden ? ` (${hidden} hidden)` : ""}` : "FIREWALL OFF";
+		const isTee = String(ctx.model?.baseUrl ?? "").startsWith(TEE_BASE);
 		const bits = [privacyLabel(ctx.model)];
-		if (ctx.model?.provider === "obscurify-tee") bits.push(teeLine());
+		if (isTee) bits.push(teeLine());
 		bits.push(shield, sandboxState());
 		if (S.tor) bits.push("Tor");
-		ctx.ui.setStatus("obscurify", bits.join(" · "));
+		const line = bits.join(" · ");
+		if (ctx.hasUI) ctx.ui.setStatus("obscurify", line);
+		const id = ctx.sessionManager?.getSessionId?.();
+		if (id) {
+			try {
+				const dir = join(ownDir(), "status");
+				mkdirSync(dir, { recursive: true, mode: 0o700 });
+				const t = tee.stats;
+				writeFileSync(
+					join(dir, `${id}.json`),
+					JSON.stringify({
+						line,
+						route: privacyLabel(ctx.model).split(" · ")[0],
+						model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
+						firewall: S.firewall,
+						hidden,
+						sandbox: sandboxState(),
+						sandbox_on: !!(S.sandbox && sandboxAvailable()),
+						sandbox_network: !!S.sandboxNetwork,
+						tor: !!S.tor,
+						share_context: !!S.shareContext,
+						tee: isTee ? { line: teeLine(), attested: t.attested, receipts: t.receipts, receipts_ok: t.receiptsOk, unchecked: t.unchecked, stopped: tee.stopped() ?? null } : null,
+						at: new Date().toISOString(),
+					}),
+					{ mode: 0o600 },
+				);
+			} catch {}
+		}
 	};
 
 	const startProxy = async (ctx) => {
@@ -208,7 +259,7 @@ export default function obscurify(pi) {
 		if (state === "wrong-server") notify(`The proxy on ${PROXY_URL} talks to another server, not ${ORIGIN}; unlinkable requests would go there.`, "warning");
 		if (state === "missing") notify("Unlinkable sessions need the local proxy: cargo install unlinkable-inference-cli (or pick the plain `obscurify` provider with /model).", "warning");
 		else if (state === "unreachable") notify("unlinkable-inference started but isn't answering on its port yet.", "warning");
-		else if (state === "started" && S.tor) notify("Started the unlinkable proxy behind Tor. It has its own wallet (separate from the direct one), topped up from your account over Tor.", "info");
+
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -227,7 +278,8 @@ export default function obscurify(pi) {
 		status(ctx);
 		if (S.tor && !(await torListening(S.torProxy))) notify(`Tor is on but nothing answers at ${S.torProxy}, so nothing will go out until it does. Start Tor, or /tor off.`, "warning");
 		if (S.sandbox && !sandboxAvailable()) {
-			notify(S.sandboxExplicit ? "The sandbox needs bubblewrap (bwrap), which isn't here, so the model's shell commands are refused. Install it, or /sandbox off." : "No sandbox: bubblewrap (bwrap) isn't installed, so the model's shell commands run with your full access. Install it to jail them.", "warning");
+			// Only when it blocks something; otherwise the footer (and the app's privacy line) says so.
+			if (S.sandboxExplicit) notify("The sandbox needs bubblewrap (bwrap), which isn't here, so the model's shell commands are refused. Install it, or /sandbox off.", "warning");
 		}
 		await startProxy(ctx);
 		if (ctx.hasUI && ctx.model?.provider?.startsWith("obscurify")) {
@@ -352,24 +404,32 @@ export default function obscurify(pi) {
 		},
 	});
 
+	// Toggles change this session only; add "default" to make it the setting for new sessions too.
+	// (Many agents can share one pi config: one chat flipping Tor or the sandbox must not flip them all.)
+	const toggle = (args) => {
+		const words = args.trim().split(/\s+/).filter(Boolean);
+		const keep = words.includes("default");
+		return { a: words.filter((w) => w !== "default").join(" "), keep, scope: keep ? "this session and new ones" : "this session (add \"default\" for new sessions too)" };
+	};
+
 	pi.registerCommand("tor", {
-		description: "Tor: on | off | check (send everything through Tor; Obscurify over its onion address)",
-		getArgumentCompletions: (p) => ["on", "off", "check"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
+		description: "Tor: on | off | check, for this session (add \"default\" for new sessions too)",
+		getArgumentCompletions: (p) => ["on", "off", "check", "on default", "off default"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
 		handler: async (args, ctx) => {
-			const a = args.trim();
+			const { a, keep, scope } = toggle(args);
 			if (a === "on" || a === "off") {
 				S.tor = a === "on";
-				save({ tor: S.tor });
+				if (keep) save({ tor: S.tor });
 				applyTor();
 				status(ctx);
 				await startProxy(ctx);
-				if (!S.tor) return ctx.ui.notify("Tor off: requests go out directly again.", "info");
+				if (!S.tor) return ctx.ui.notify(`Tor off for ${scope}: requests go out directly again.`, "info");
 				const up = await torListening(S.torProxy);
 				return ctx.ui.notify(
 					[
-						"Tor on: every request now goes through Tor, and Obscurify over its onion address.",
+						`Tor on for ${scope}: every request now goes through Tor, and Obscurify over its onion address.`,
 						up ? `Tor answers at ${S.torProxy}.` : `Nothing answers at ${S.torProxy} yet, so nothing goes out until Tor runs.`,
-						"The model's shell commands don't go through Tor, so the sandbox runs them without network while Tor is on.",
+						S.sandbox && sandboxAvailable() ? "The model's shell commands don't go through Tor, so the sandbox runs them without network while Tor is on." : "The model's shell commands don't go through Tor (turn the sandbox on to run them without network).",
 						"Unlinkable sessions use a separate proxy behind Tor, with its own wallet.",
 					].join("\n"),
 					up ? "info" : "warning",
@@ -385,23 +445,23 @@ export default function obscurify(pi) {
 	});
 
 	pi.registerCommand("sandbox", {
-		description: "Sandbox for the model's shell and file tools: on | off | net on | net off",
-		getArgumentCompletions: (p) => ["on", "off", "net on", "net off"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
+		description: "Sandbox for the model's shell and file tools: on | off | net on | net off, for this session (add \"default\" for new sessions too)",
+		getArgumentCompletions: (p) => ["on", "off", "net on", "net off", "on default", "off default"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
 		handler: async (args, ctx) => {
-			const a = args.trim();
+			const { a, keep, scope } = toggle(args);
 			if (a === "on" || a === "off") {
 				S.sandbox = a === "on";
 				S.sandboxExplicit = S.sandbox;
-				save({ sandbox: S.sandbox });
+				if (keep) save({ sandbox: S.sandbox });
 			} else if (a === "net on" || a === "net off") {
 				S.sandboxNetwork = a === "net on";
-				save({ sandboxNetwork: S.sandboxNetwork });
+				if (keep) save({ sandboxNetwork: S.sandboxNetwork });
 				if (S.sandboxNetwork) ctx.ui.notify("Network on in the sandbox. It shares this machine's loopback, so local services (the unlinkable proxy, a browser's debugging port, dev servers) are reachable from the model's shell.", "warning");
 			}
 			status(ctx);
 			ctx.ui.notify(
 				[
-					`Sandbox: ${sandboxState()}.`,
+					`Sandbox: ${sandboxState()}${a ? `, for ${scope}` : ""}.`,
 					"In it, the model's shell sees the system read-only, this project read-write, and none of your home except toolchains and package caches; no SSH or GPG agent, no Docker socket, no secret environment variables.",
 					"File tools may read and write only inside the project (and /tmp). Your own ! commands are not sandboxed.",
 				].join("\n"),
@@ -435,12 +495,12 @@ export default function obscurify(pi) {
 
 	pi.registerCommand("privacy", {
 		description: "What the provider sees: route, encryption, firewall, sandbox, Tor and what's sent with every request",
-		getArgumentCompletions: (p) => ["share-context on", "share-context off"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
+		getArgumentCompletions: (p) => ["share-context on", "share-context off", "share-context on default", "share-context off default"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
 		handler: async (args, ctx) => {
-			const a = args.trim();
+			const { a, keep } = toggle(args);
 			if (a === "share-context on" || a === "share-context off") {
 				S.shareContext = a.endsWith("on");
-				save({ shareContext: S.shareContext });
+				if (keep) save({ shareContext: S.shareContext });
 			}
 			const f = firewall(ctx);
 			const hidden = [...f.hidden.entries()].map(([k, v]) => `  ${k}: ${v}`).join("\n") || "  nothing yet";
@@ -458,7 +518,7 @@ export default function obscurify(pi) {
 			ctx.ui.notify(
 				[
 					`Route: ${privacyLabel(ctx.model)}${ctx.model?.provider === "obscurify-tee" ? ` · ${teeLine()}` : ""}`,
-					`Firewall: ${S.firewall ? "on" : "OFF (OBSCURIFY_CODE_FIREWALL)"}. The provider sees this project as /obscured/project, your home as /obscured/home.`,
+					`Firewall: ${S.firewall ? "on" : "OFF (OBSCURIFY_CODE_FIREWALL)"}. The provider sees this project and your home folder under stand-in names (obscured/project, obscured/home).`,
 					`Known secret values: ${f.known.length} (from the environment and .env files)`,
 					`Hidden so far:\n${hidden}`,
 					`Tor: ${S.tor ? `on (${S.torProxy})` : "off"} · ${sandboxState()}`,

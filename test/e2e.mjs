@@ -28,6 +28,14 @@ const excerpt = (s, needle) => {
 	const i = typeof needle === "string" ? s.indexOf(needle) : s.search(needle);
 	return s.slice(Math.max(0, i - 80), i + 40);
 };
+const hostIsAWord = (h) =>
+	(process.env.PATH ?? "").split(":").filter(Boolean).some((d) => {
+		try {
+			return readdirSync(d).some((f) => f === h || f.startsWith(`${h}-`));
+		} catch {
+			return false;
+		}
+	}) || existsSync(join(homedir(), ".agents", "skills", h));
 const r0sys = (r) => String(r.body.messages.find((m) => m.role === "system")?.content ?? "");
 const check = (ok, what) => {
 	console.log(`${ok ? "ok  " : "FAIL"} ${what}`);
@@ -192,7 +200,9 @@ try {
 		root,
 		home: homedir(),
 		user: userInfo().username,
-		host: hostname().split(".")[0],
+		// A host name that is also a command or a skill (this machine's "omarchy") is left alone on
+		// purpose: swapping it would rename the user's own tools in every prompt.
+		...(hostIsAWord(hostname().split(".")[0]) ? {} : { host: hostname().split(".")[0] }),
 		apiKeyInBody: env.OBSCURIFY_API_KEY,
 	};
 	for (const [name, value] of Object.entries(leaks)) {
