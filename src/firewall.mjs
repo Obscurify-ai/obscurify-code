@@ -206,6 +206,24 @@ export class Firewall {
 		return out;
 	}
 
+	/**
+	 * For the user, not for tools: stand-in paths and identity back to the real ones, secrets left as
+	 * placeholders. Used on the model's finished replies, so the session file, front ends and other
+	 * extensions (memory, search) see real paths. redact(reveal(x)) === x for model text, so the
+	 * next request carries exactly what the model wrote (the prompt cache holds).
+	 */
+	reveal(text) {
+		if (typeof text !== "string" || !text.includes("obscured")) return text;
+		let out = text;
+		if (this.cwd) out = out.split(WORKSPACE).join(this.cwd);
+		if (this.home) out = out.split(FAKE_HOME).join(this.home);
+		for (const [fake, real] of this.reverse) {
+			// Whole words only, as redact() matches them: "obscured-users" stays as it is.
+			out = out.replace(new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(fake)}(?![A-Za-z0-9_])`, "g"), real);
+		}
+		return out;
+	}
+
 	/** Rehydrates a tool call's input object in place (pi runs the mutated input). */
 	rehydrateInput(input) {
 		for (const k of Object.keys(input ?? {})) {

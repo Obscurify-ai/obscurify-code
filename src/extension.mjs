@@ -231,6 +231,10 @@ export default function obscurify(pi) {
 					join(dir, `${id}.json`),
 					JSON.stringify({
 						line,
+						// Front ends show this only while this pi process lives (a stopped chat, or one whose
+						// extension was removed, must not keep a green line), and map paths with its cwd.
+						pid: process.pid,
+						cwd: ctx.cwd,
 						route: privacyLabel(ctx.model).split(" · ")[0],
 						model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
 						firewall: S.firewall,
@@ -352,6 +356,23 @@ export default function obscurify(pi) {
 			const why = fence(event.toolName, event.input, { cwd: ctx.cwd, readRoots: [getPackageDir(), join(agentDir(), "npm"), join(agentDir(), "git")] });
 			if (why) return { block: true, reason: why };
 		}
+	});
+
+	// The model's finished reply, with real paths again (secrets stay placeholders): what's saved,
+	// shown and handed to other extensions. Only if nothing would change on the next request.
+	pi.on("message_end", (event, ctx) => {
+		if (!S.firewall || event.message?.role !== "assistant" || !Array.isArray(event.message.content)) return;
+		const f = firewall(ctx);
+		let changed = false;
+		const content = event.message.content.map((part) => {
+			const key = part.type === "text" ? "text" : part.type === "thinking" ? "thinking" : null;
+			if (!key || typeof part[key] !== "string") return part;
+			const shown = f.reveal(part[key]);
+			if (shown === part[key] || f.redact(shown) !== part[key]) return part; // not a clean round trip: leave it
+			changed = true;
+			return { ...part, [key]: shown };
+		});
+		if (changed) return { message: { ...event.message, content } };
 	});
 
 	pi.on("tool_result", (event, ctx) => {
