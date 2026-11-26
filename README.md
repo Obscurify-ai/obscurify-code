@@ -40,7 +40,7 @@ In your main pi, the package changes how every session behaves:
 `/privacy share-context on` and `/sandbox net on` (or `/sandbox off`) undo those.
 
 **Living alongside an existing setup:**
-- If your `models.json` already defines `obscurify` or `obscurify-private`, the extension leaves those alone, and the encrypted provider reuses their key source (an env var, a `!command`, or the key itself).
+- If your `models.json` already defines `obscurify`, the extension leaves it alone. pi would replace that list with the extension's, which would lose your edits. To get encrypted models there, add entries with the id `<tee id>:encrypted` and the `baseUrl` `https://tee.obscurify.invalid/v1`, which the extension serves itself.
 - The footer names the route by where requests actually go, so an `obscurify` provider pointed at the unlinkable proxy shows as unlinkable.
 - A host name that is also a command or a skill on the machine is not swapped out.
 
@@ -53,19 +53,21 @@ As a package, the extension still blocks pi's install report and version check w
 
 ## Routes
 
-| Provider | What Obscurify's server can see |
-|---|---|
-| `obscurify-private` (the launcher's default when `unlinkable-inference` is installed) | The prompt, but not which account sent it, or which other chats it goes with |
-| `obscurify` | The prompt and your account (the API key), not your identity |
-| `obscurify-tee` | Your account, the model name, sizes, timing and token counts. Not the prompt, the reply or the tool calls |
+One provider, `obscurify`, with three routes:
 
-Pick one with `/model`. The footer shows the route, what the model's own route promises, the firewall, the sandbox and Tor. For example: `encrypted to enclave (account key) · enclave verified (release approved) · receipts 4/4 · firewall (12 hidden) · sandbox · Tor`.
+| Route | How you get it | What Obscurify's server can see |
+|---|---|---|
+| unlinkable | plain models, when `unlinkable-inference` is installed (or `OBSCURIFY_ROUTE=unlinkable`) | The prompt, but not which account sent it, or which other chats it goes with |
+| direct | plain models otherwise (or `OBSCURIFY_ROUTE=direct`) | The prompt and your account (the API key), not your identity |
+| encrypted | the `<tee id>:encrypted` models, such as `tee/glm-5.3-flash:encrypted` | Your account, the model name, sizes, timing and token counts. Not the prompt, the reply or the tool calls |
+
+The plain route is chosen once at start and written into the provider's address, so what the footer says is where requests go. Pick a model with `/model`. The footer shows the route, what the model's own route promises, the firewall, the sandbox and Tor. For example: `encrypted to enclave (account key) · enclave verified (release approved) · receipts 4/4 · firewall (12 hidden) · sandbox · Tor`.
 
 Other pi providers still work, and the firewall, sandbox and Tor apply to them too. The footer then names the provider and says it isn't Obscurify.
 
 ## Encrypted mode (TEE)
 
-`obscurify-tee` lists the models Obscurify runs in enclaves (`e2ee: true` in `/v1/models`). For every request it:
+Every model Obscurify runs in an enclave (`e2ee: true` in `/v1/models`) is also listed as `<id>:encrypted`. The plain `tee/…` entry is sent unencrypted, to a host that is merely in an enclave. For every request to an `:encrypted` model, obscurify-code:
 
 1. **Attests.** Asks for the enclave's attestation, bound to a fresh random nonce, and verifies it with [tee-verify](https://github.com/Obscurify-ai/tee-verify). That covers the nonce binding, Intel's DCAP signature on the TDX quote, the measured gateway code, and the release approved on Base. Nothing is sent if any check fails. In practice this takes about 0.7 seconds.
 2. **Encrypts.** Encrypts every message to the attested key: secp256k1 ECDH, HKDF-SHA256, AES-256-GCM. It refuses to send a request unless every message is only a role and encrypted content, with no `tools` field. A broken encryption step can never fall back to a plain request.
