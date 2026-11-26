@@ -1,9 +1,9 @@
-// The Obscurify providers: `obscurify` (your API key, straight to obscurify.ai) and
-// `obscurify-private` (the same models through the local unlinkable-inference proxy, paid from a
+// The Obscurify provider: `obscurify`, either straight to obscurify.ai with your API key, or (the
+// unlinkable route) through the local unlinkable-inference proxy, paid from a
 // wallet of blind vouchers with a fresh session secret per conversation, so the server can't tell
 // which account a chat came from or link it to your other chats).
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TEE_BASE } from "./tee.mjs";
@@ -62,44 +62,59 @@ async function fetchCatalogue(signal) {
 	}
 }
 
-// A coding agent needs tool calls for read, edit, write and bash.
-const fetchModels = async (signal) => (await fetchCatalogue(signal)).filter((m) => m.tools).map(fromApi);
-// Encrypted models: tools travel as text (tooltext.mjs), so every e2ee model qualifies; text only.
-const fetchTeeModels = async (signal) => (await fetchCatalogue(signal)).filter((m) => m.e2ee).map((m) => ({ ...fromApi({ ...m, images: false }), reasoning: false, thinkingLevelMap: undefined }));
+// Encrypted models are listed next to the plain ones, under the same provider, as `<id>:encrypted`
+// with the TEE layer's marker URL as their baseUrl (tee.mjs strips the suffix before sending).
+export const ENCRYPTED = ":encrypted";
+export const unencrypted = (id) => (String(id).endsWith(ENCRYPTED) ? String(id).slice(0, -ENCRYPTED.length) : String(id));
+const encryptedModel = (m) => ({
+	...fromApi({ ...m, images: false }),
+	id: m.id + ENCRYPTED,
+	name: `${m.name?.replace(/^[^:]+: /, "") ?? m.id} (encrypted)`,
+	baseUrl: TEE_BASE,
+	reasoning: false, // tools travel as text there (tooltext.mjs); no reasoning levels
+	thinkingLevelMap: undefined,
+});
+// A coding agent needs tool calls for read, edit, write and bash; encrypted ones get tools as text.
+const fetchModels = async (signal) => {
+	const all = await fetchCatalogue(signal);
+	return [...all.filter((m) => m.tools).map(fromApi), ...all.filter((m) => m.e2ee).map(encryptedModel)];
+};
 
-function provider(baseUrl, label, refresh = fetchModels, models = Object.entries(KNOWN).map(([id, k]) => toModel(id, k, k.context, k.price))) {
-	return {
-		name: label,
-		baseUrl,
-		api: "openai-completions",
-		apiKey: "$OBSCURIFY_API_KEY",
-		models,
-		refreshModels: (context) => refresh(context.signal),
-	};
+/**
+ * Plain requests go to obscurify.ai with your key, or through the local unlinkable proxy (a fresh
+ * session secret per conversation). Decided once per run, and written into the provider's baseUrl,
+ * so what the footer and the status file say is where requests really go.
+ *   OBSCURIFY_ROUTE=direct|unlinkable, else unlinkable when `unlinkable-inference` is installed.
+ */
+export function chooseRoute() {
+	const want = String(process.env.OBSCURIFY_ROUTE ?? "").toLowerCase();
+	if (want === "direct" || want === "unlinkable") return want;
+	return spawnSync(process.env.UNLINKABLE_BIN ?? "unlinkable-inference", ["--version"], { stdio: "ignore" }).status === 0 ? "unlinkable" : "direct";
 }
 
 /**
- * Registers the providers, except any the user's models.json already defines (their setup wins: a
- * pi that already talks to Obscurify keeps its own provider, models and key). The key source of an
- * existing `obscurify` entry (an env var, a `!command`, a literal) is reused for the others, so the
- * encrypted route works wherever the plain one does.
+ * Registers one provider, `obscurify`: plain models on the chosen route, encrypted models beside
+ * them. A models.json that already defines `obscurify` wins outright (pi would replace its list with
+ * ours): its owner adds encrypted entries there (id `<tee id>:encrypted`, baseUrl the TEE marker
+ * URL; see README) and the TEE layer serves them all the same.
  */
 export function registerProviders(pi, agentDir) {
 	let existing = {};
 	try {
 		existing = JSON.parse(readFileSync(join(agentDir, "models.json"), "utf8")).providers ?? {};
 	} catch {}
-	const apiKey = existing.obscurify?.apiKey ?? existing["obscurify-private"]?.apiKey ?? "$OBSCURIFY_API_KEY";
-	const add = (name, config) => {
-		if (!existing[name]) pi.registerProvider(name, { ...config, apiKey });
-	};
-	add("obscurify", provider(BASE_URL, "Obscurify.ai"));
-	// A config that already reaches Obscurify through the unlinkable proxy (its own provider, often
-	// with a companion extension adding obscurify-private) needs no second one.
-	const hasUnlinkable = Object.values(existing).some((p) => String(p?.baseUrl ?? "").startsWith(PROXY_URL));
-	if (!hasUnlinkable) add("obscurify-private", provider(`${PROXY_URL}/v1`, "Obscurify (unlinkable)"));
-	const tee = { name: "GLM 5.3 Flash (TEE)", context: 1048576, price: [0.195, 0.5] };
-	add("obscurify-tee", provider(TEE_BASE, "Obscurify (encrypted, TEE)", fetchTeeModels, [{ ...toModel("tee/glm-5.3-flash", tee, tee.context, tee.price), reasoning: false, thinkingLevelMap: undefined }]));
+	if (existing.obscurify) return;
+	const route = chooseRoute();
+	const offline = Object.entries(KNOWN).map(([id, k]) => toModel(id, k, k.context, k.price));
+	const tee = { id: "tee/glm-5.3-flash", name: "TEE: GLM 5.3 Flash", context_length: 1048576, tools: true, e2ee: true, pricing: { prompt: 1.95e-7, completion: 5e-7 } };
+	pi.registerProvider("obscurify", {
+		name: route === "unlinkable" ? "Obscurify (unlinkable)" : "Obscurify",
+		baseUrl: route === "unlinkable" ? `${PROXY_URL}/v1` : BASE_URL,
+		api: "openai-completions",
+		apiKey: "$OBSCURIFY_API_KEY",
+		models: [...offline, encryptedModel(tee)],
+		refreshModels: (context) => fetchModels(context.signal),
+	});
 }
 
 const proxyStatus = (url) => fetch(`${url}/_unlinkable/status`, { signal: AbortSignal.timeout(1500) }).then((r) => (r.ok ? r.json() : undefined), () => undefined);
@@ -191,11 +206,11 @@ export function privacyLabel(model) {
 			: url.startsWith(BASE_URL) || url.startsWith(ORIGIN)
 				? "account key"
 				: `${model.provider} (not Obscurify)`;
-	const info = catalogue.get(model.id);
+	const info = catalogue.get(unencrypted(model.id));
 	const bits = [route];
 	if (url.startsWith(TEE_BASE)) {
 		// The TEE layer's own line (attestation and receipts) is added by the extension.
-	} else if (info?.e2ee) bits.push("TEE host, sent unencrypted (use obscurify-tee to encrypt)");
+	} else if (info?.e2ee) bits.push("TEE host, sent unencrypted (pick its :encrypted entry to encrypt)");
 	else if (info?.categories.includes("Zero retention")) bits.push("zero retention");
 	else if (!route.includes("not Obscurify")) bits.push("provider's own retention");
 	if (/uncensored|abliterat|heretic/.test(model.id)) bits.push("uncensored");

@@ -23,12 +23,12 @@ const settingsFile = join(dir, "settings.json");
 if (!existsSync(settingsFile)) {
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const { DEFAULT_MODEL } = await import("../src/providers.mjs");
-	const unlinkable = await hasUnlinkable();
 	writeFileSync(
 		settingsFile,
 		`${JSON.stringify(
 			{
-				defaultProvider: unlinkable ? "obscurify-private" : "obscurify",
+				// One provider; its route (direct or unlinkable) is chosen at each start (providers.mjs).
+				defaultProvider: "obscurify",
 				defaultModel: DEFAULT_MODEL,
 				enableInstallTelemetry: false,
 			},
@@ -51,8 +51,3 @@ installEdge();
 process.title = "obscurify-code";
 await main(process.argv.slice(2), { extensionFactories: [{ name: "obscurify", factory: obscurify }] });
 
-async function hasUnlinkable() {
-	const { spawnSync } = await import("node:child_process");
-	const r = spawnSync(process.env.UNLINKABLE_BIN ?? "unlinkable-inference", ["--version"], { stdio: "ignore" });
-	return r.status === 0;
-}

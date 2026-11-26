@@ -1,4 +1,4 @@
-// Encrypted (TEE) mode: the `obscurify-tee` provider. Requests are encrypted on this machine to a
+// Encrypted (TEE) mode: the `<tee id>:encrypted` models of the `obscurify` provider. Requests are encrypted on this machine to a
 // key that lives inside an Intel TDX enclave, after checking that enclave's attestation, so not
 // even Obscurify's server can read the prompt or the reply. Every reply's signed receipt is
 // checked afterwards.
@@ -20,6 +20,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import init, { E2eeSession, newNonce, verifyAttestation, verifyTeeReply } from "../vendor/tee-verify/tee_verify.js";
 import { ToolTextParser, toTextMessages } from "./tooltext.mjs";
+import { unencrypted } from "./providers.mjs";
 import { isLoopback } from "./tor.mjs";
 
 // Tests only: send the translated request in plain text to a scripted model on loopback, with no
@@ -136,7 +137,7 @@ export function createTeeRoute({ origin, catalogue, onReport, auditFile }) {
 		const auth = init.headers.get("authorization");
 		if (!auth || /Bearer\s*$/.test(auth)) throw new Error("Encrypted (TEE) models need your Obscurify API key: /login or set OBSCURIFY_API_KEY.");
 		const body = parsed;
-		const model = body.model;
+		const model = unencrypted(body.model); // listed as "<id>:encrypted" beside the plain one
 		const tools = (body.tools ?? []).map((t) => t.function?.name ?? t.name);
 
 		const plainRequest = {

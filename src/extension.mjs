@@ -1,8 +1,8 @@
 // obscurify-code as a pi extension: install it into any pi (`pi install git:github.com/Obscurify-ai/obscurify-code`)
 // or run the `obscurify-code` launcher, which is pi with this extension built in and its own config.
 //
-//   providers  obscurify (account key), obscurify-private (unlinkable sessions),
-//              obscurify-tee (encrypted to an attested enclave, tools as text)
+//   provider   obscurify: plain models (direct, or unlinkable through the local proxy) and
+//              <tee id>:encrypted models (encrypted to an attested enclave, tools as text)
 //   firewall   paths, identity and secrets replaced before anything leaves; tool calls translated back
 //   edge       every fetch: fingerprint headers stripped, second redaction pass, Tor, pi's phone-home blocked
 //   context    skills and AGENTS.md files that describe you, not the project, stay home
@@ -254,8 +254,9 @@ export default function obscurify(pi) {
 	};
 
 	const startProxy = async (ctx) => {
-		if (ctx.model?.provider !== "obscurify-private") return;
-		const key = await ctx.modelRegistry.getApiKeyForProvider("obscurify-private").catch(() => undefined);
+		// By where requests go: any provider whose model is on the local unlinkable proxy.
+		if (!String(ctx.model?.baseUrl ?? "").startsWith(PROXY_URL)) return;
+		const key = await ctx.modelRegistry.getApiKeyForProvider(ctx.model.provider).catch(() => undefined);
 		const state = await ensureProxy(key, { tor: S.tor, socks: S.torProxy, walletDir: ownDir() });
 		const reason = { missing: "isn't installed", unreachable: "didn't start (it needs a build with SOCKS support to reach Tor)", "wrong-server": `can't start: another proxy already listens on ${TOR_PROXY_URL} and it doesn't go to the onion address (set OBSCURIFY_TOR_PROXY_PORT to use another port)` }[state];
 		torProxyProblem = S.tor && reason ? `Unlinkable sessions over Tor need the unlinkable-inference proxy running behind Tor, and it ${reason}. Use /tor off, or the plain obscurify provider over Tor.` : undefined;
@@ -541,7 +542,7 @@ export default function obscurify(pi) {
 			}
 			ctx.ui.notify(
 				[
-					`Route: ${privacyLabel(ctx.model)}${ctx.model?.provider === "obscurify-tee" ? ` · ${teeLine()}` : ""}`,
+					`Route: ${privacyLabel(ctx.model)}${String(ctx.model?.baseUrl ?? "").startsWith(TEE_BASE) ? ` · ${teeLine()}` : ""}`,
 					`Firewall: ${S.firewall ? "on" : "OFF (OBSCURIFY_CODE_FIREWALL)"}. The provider sees this project and your home folder under stand-in names (obscured/project, obscured/home).`,
 					`Known secret values: ${f.known.length} (from the environment and .env files)`,
 					`Hidden so far:\n${hidden}`,

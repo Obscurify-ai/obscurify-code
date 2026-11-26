@@ -43,13 +43,14 @@ function print(provider, model, prompt, extra = {}, trace) {
 }
 
 const READ_AND_PWD = "Use the read tool on .env, then run `pwd` with bash. Reply with exactly two lines: the API_TOKEN value as you saw it, then the pwd output.";
+// One provider, three routes: direct, unlinkable (OBSCURIFY_ROUTE picks), encrypted (the :encrypted entry).
 const routes = [
-	["obscurify", "deepseek/deepseek-v4.1-flash"],
-	["obscurify-private", "deepseek/deepseek-v4.1-flash"],
-	["obscurify-tee", "tee/glm-5.3-flash"],
+	["direct", "deepseek/deepseek-v4.1-flash"],
+	["unlinkable", "deepseek/deepseek-v4.1-flash"],
+	["encrypted", "tee/glm-5.3-flash:encrypted"],
 ];
 for (const [provider, model] of routes) {
-	const out = print(provider, model, READ_AND_PWD);
+	const out = print("obscurify", model, READ_AND_PWD, { OBSCURIFY_ROUTE: provider === "unlinkable" ? "unlinkable" : "direct" });
 	// Some models won't repeat a value named API_TOKEN at all; that's fine, the real one must not appear.
 	const echoed = out.includes("OBSC_SECRET_") ? "echoed the placeholder" : "declined to repeat the token";
 	check(!out.includes(canary) && out.includes("/obscured/project"), `${provider}: no real secret, project seen as /obscured/project (${echoed})`);
@@ -57,7 +58,7 @@ for (const [provider, model] of routes) {
 
 // Encrypted: a turn that edits a file, then every request sealed, every reply e2ee, every receipt verified.
 writeFileSync(join(repo, "lib.js"), "export const answer = 41;\n");
-print("obscurify-tee", "tee/glm-5.3-flash", 'Read lib.js, then run `node -e "console.log(6*7)"` with bash, then use the edit tool to set the answer in lib.js to what bash printed. Reply in one sentence.');
+print("obscurify", "tee/glm-5.3-flash:encrypted", 'Read lib.js, then run `node -e "console.log(6*7)"` with bash, then use the edit tool to set the answer in lib.js to what bash printed. Reply in one sentence.');
 check(readFileSync(join(repo, "lib.js"), "utf8").includes("answer = 42"), "tee: the encrypted model edited the file through text tool calls");
 const log = existsSync(audit) ? readFileSync(audit, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
 const count = (k) => log.filter((e) => e.kind === k);
@@ -70,7 +71,7 @@ check(count("receipt").length === count("reply").length && count("receipt").ever
 {
 	const before = existsSync(audit) ? readFileSync(audit, "utf8").trim().split("\n").length : 0;
 	writeFileSync(join(root, "agent", "settings.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(root, "agent", "settings.json"), "utf8")), compaction: { keepRecentTokens: 0 } }));
-	const rpc = spawn(process.execPath, [BIN, "--mode", "rpc", "--provider", "obscurify-tee", "--model", "tee/glm-5.3-flash"], { cwd: repo, env: { ...env, OBSCURIFY_SANDBOX: "0" }, stdio: ["pipe", "pipe", "ignore"] });
+	const rpc = spawn(process.execPath, [BIN, "--mode", "rpc", "--provider", "obscurify", "--model", "tee/glm-5.3-flash:encrypted"], { cwd: repo, env: { ...env, OBSCURIFY_SANDBOX: "0" }, stdio: ["pipe", "pipe", "ignore"] });
 	let b = "";
 	const seen = [];
 	rpc.stdout.on("data", (d) => {
@@ -103,15 +104,15 @@ check(count("receipt").length === count("reply").length && count("receipt").ever
 if (!process.env.SKIP_TOR) {
 	for (const [provider, model] of [routes[0], routes[2]]) {
 		const trace = join(root, `tor-${provider}.trace`);
-		const out = print(provider, model, "Run `pwd` with bash and reply with its output only.", { OBSCURIFY_TOR: "1" }, trace);
+		const out = print("obscurify", model, "Run `pwd` with bash and reply with its output only.", { OBSCURIFY_TOR: "1", OBSCURIFY_ROUTE: "direct" }, trace);
 		const inet = readFileSync(trace, "utf8").split("\n").filter((l) => /sin6?_port/.test(l));
 		const other = inet.filter((l) => !/htons\(9050\)/.test(l) && !/inet_addr\("127\./.test(l));
 		check(out.includes("/obscured/project") && inet.length > 0 && other.length === 0, `${provider} over Tor: answered, and connected only to Tor (${inet.length} connects${other.length ? `, others: ${other[0]}` : ""})`);
 	}
 	if (process.env.TOR_WALLET_TEST) {
-		const out = print("obscurify-private", "deepseek/deepseek-v4.1-flash", "Reply with the word ready.", { OBSCURIFY_TOR: "1" });
+		const out = print("obscurify", "deepseek/deepseek-v4.1-flash", "Reply with the word ready.", { OBSCURIFY_TOR: "1", OBSCURIFY_ROUTE: "unlinkable" });
 		const st = await fetch("http://127.0.0.1:18898/_unlinkable/status").then((r) => r.json(), () => undefined);
-		check(/ready/i.test(out) ? st?.server?.endsWith(".onion") : /SOCKS support/.test(out), `obscurify-private over Tor: ${/ready/i.test(out) ? `answered through the proxy behind Tor (its server: ${st?.server})` : "refused at once with the reason (proxy without SOCKS support)"}`);
+		check(/ready/i.test(out) ? st?.server?.endsWith(".onion") : /SOCKS support/.test(out), `unlinkable over Tor: ${/ready/i.test(out) ? `answered through the proxy behind Tor (its server: ${st?.server})` : "refused at once with the reason (proxy without SOCKS support)"}`);
 		// Stop the proxy this test started and keep its wallet (it holds account balance).
 		for (const line of execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" }).split("\n")) {
 			if (line.includes("unlinkable-inference") && line.includes(root)) process.kill(Number(line.trim().split(/\s+/)[0]));
