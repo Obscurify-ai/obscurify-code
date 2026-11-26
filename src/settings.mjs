@@ -26,10 +26,13 @@ const bool = (v) => (v === undefined || v === "" ? undefined : !/^(0|off|false|n
 
 export function load() {
 	let saved = {};
+	let unreadable;
 	try {
 		saved = JSON.parse(readFileSync(file(), "utf8"));
-	} catch {}
-	const s = { ...DEFAULTS, ...saved };
+	} catch (e) {
+		if (e.code !== "ENOENT") unreadable = `${file()}: ${e.message}`;
+	}
+	const s = { ...DEFAULTS, ...saved, unreadable };
 	const env = process.env;
 	s.tor = bool(env.OBSCURIFY_TOR) ?? s.tor;
 	s.torProxy = env.OBSCURIFY_TOR_PROXY ?? s.torProxy;

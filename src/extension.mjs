@@ -273,6 +273,9 @@ export default function obscurify(pi) {
 		} catch (e) {
 			notify(`obscurify-code: the firewall failed to start, so model requests are blocked: ${e.message}`, "error");
 		}
+		// A settings file that exists but can't be read: the strict defaults apply (jailed, offline,
+		// personal context kept home), which can surprise a setup that relies on that file. Say so.
+		if (S.unreadable) notify(`obscurify-code couldn't read its settings, so the strict defaults apply (sandbox on, no network, personal context kept home): ${S.unreadable}`, "warning");
 		if (pi.getFlag("tor") && !S.tor) {
 			S.tor = true;
 			applyTor();
