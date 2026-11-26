@@ -94,7 +94,10 @@ export function registerProviders(pi, agentDir) {
 		if (!existing[name]) pi.registerProvider(name, { ...config, apiKey });
 	};
 	add("obscurify", provider(BASE_URL, "Obscurify.ai"));
-	add("obscurify-private", provider(`${PROXY_URL}/v1`, "Obscurify (unlinkable)"));
+	// A config that already reaches Obscurify through the unlinkable proxy (its own provider, often
+	// with a companion extension adding obscurify-private) needs no second one.
+	const hasUnlinkable = Object.values(existing).some((p) => String(p?.baseUrl ?? "").startsWith(PROXY_URL));
+	if (!hasUnlinkable) add("obscurify-private", provider(`${PROXY_URL}/v1`, "Obscurify (unlinkable)"));
 	const tee = { name: "GLM 5.3 Flash (TEE)", context: 1048576, price: [0.195, 0.5] };
 	add("obscurify-tee", provider(TEE_BASE, "Obscurify (encrypted, TEE)", fetchTeeModels, [{ ...toModel("tee/glm-5.3-flash", tee, tee.context, tee.price), reasoning: false, thinkingLevelMap: undefined }]));
 }
