@@ -28,7 +28,7 @@ const PHONE_HOME = /^https:\/\/pi\.dev\/api\/(report-install|latest-version)\b/;
  *   tor { dispatcher, required, rewrite(url) }  route everything off-loopback through Tor
  *   routes [{ prefix | match(url), handle(url, init, ctx) }]  URLs served in-process
  */
-export const edge = (globalThis.__obscurifyEdge ??= { redact: undefined, listener: undefined, required: false, tor: undefined, routes: [] });
+export const edge = (globalThis.__obscurifyEdge ??= { redact: undefined, listener: undefined, onResponse: undefined, required: false, tor: undefined, routes: [] });
 
 /** OpenAI chat/responses, Anthropic messages, Gemini contents. */
 export const isModelRequest = (b) =>
@@ -85,7 +85,11 @@ export function installEdge() {
 			url = edge.tor.rewrite(url); // the unlinkable proxy: its Tor instance
 		}
 		if (input instanceof Request && url !== input.url) input = new Request(url, input);
-		return real(input instanceof Request ? input : url, opts);
+		const res = await real(input instanceof Request ? input : url, opts);
+		try {
+			edge.onResponse?.({ url, status: res.status, headers: res.headers });
+		} catch {}
+		return res;
 	};
 	wrapped.obscurifyEdge = true;
 	globalThis.fetch = wrapped;

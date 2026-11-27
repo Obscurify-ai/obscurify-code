@@ -170,11 +170,48 @@ export default function obscurify(pi) {
 	};
 	edge.routes = edge.routes.filter((r) => r.prefix !== TEE_BASE && r.name !== "tor-proxy-gate").concat(tee, torProxyGate);
 
+	let lowBalanceUsd = null;
+	let lastLowWarnAt = 0;
 	const funding = createFunding({
 		origin: () => ORIGIN,
 		apiKey: async () => uiCtx?.modelRegistry.getApiKeyForProvider("obscurify").catch(() => undefined),
 		notify,
+		onFunded: () => {
+			if (lowBalanceUsd !== null) {
+				lowBalanceUsd = null;
+				if (uiCtx) status(uiCtx);
+			}
+		},
 	});
+	edge.onResponse = ({ url, status: code, headers }) => {
+		const u = String(url ?? "");
+		const onOrigin = u.startsWith(ORIGIN) || (S.tor && /\.onion\//.test(u));
+		if (!onOrigin) return;
+		const low = headers?.get?.("x-obscurify-balance-low");
+		if (low != null) {
+			const amt = Number(low);
+			if (!Number.isFinite(amt)) return;
+			if (funding.heldDollars() >= 2) {
+				if (lowBalanceUsd !== null) {
+					lowBalanceUsd = null;
+					if (uiCtx) status(uiCtx);
+				}
+				return;
+			}
+			lowBalanceUsd = amt;
+			if (uiCtx) status(uiCtx);
+			const now = Date.now();
+			if (now - lastLowWarnAt >= 10 * 60_000) {
+				lastLowWarnAt = now;
+				notify(`Low Obscurify balance ($${amt.toFixed(2)} left). Run /fund to add blind vouchers.`, "warning");
+			}
+		} else if (code === 200 && (u.includes("/get_user_balance") || u.includes("/v1/"))) {
+			if (lowBalanceUsd !== null) {
+				lowBalanceUsd = null;
+				if (uiCtx) status(uiCtx);
+			}
+		}
+	};
 
 	let fw;
 	let fwSession;
@@ -219,6 +256,7 @@ export default function obscurify(pi) {
 		if (isTee) bits.push(teeLine());
 		bits.push(shield, sandboxState());
 		if (S.tor) bits.push("Tor");
+		if (lowBalanceUsd !== null) bits.push(`LOW BALANCE ($${lowBalanceUsd.toFixed(2)} — /fund)`);
 		const line = bits.join(" · ");
 		if (ctx.hasUI) ctx.ui.setStatus("obscurify", line);
 		const id = ctx.sessionManager?.getSessionId?.();

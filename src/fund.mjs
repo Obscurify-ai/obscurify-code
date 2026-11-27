@@ -56,7 +56,7 @@ function lock(path) {
 	return undefined;
 }
 
-export function createFunding({ origin, apiKey, notify }) {
+export function createFunding({ origin, apiKey, notify, onFunded }) {
 	const ctx = () => vouchers.context(origin(), undefined);
 	const running = new Map(); // order id -> promise
 	let release; // held while this process is the one working the wallet
@@ -106,7 +106,10 @@ export function createFunding({ origin, apiKey, notify }) {
 		}
 		if (s.ready_cents) {
 			const r = await vouchers.redeem(ctx(), key);
-			if (r.credited_usd) notify(`Deposited $${r.credited_usd.toFixed(2)} into your account.${r.balance != null ? ` Balance: $${Number(r.balance).toFixed(2)}.` : ""}`, "info");
+			if (r.credited_usd) {
+				onFunded?.();
+				notify(`Deposited $${r.credited_usd.toFixed(2)} into your account.${r.balance != null ? ` Balance: $${Number(r.balance).toFixed(2)}.` : ""}`, "info");
+			}
 		}
 		const next = vouchers.summary(ctx()).next_ready_at;
 		if (next) {
@@ -139,6 +142,7 @@ export function createFunding({ origin, apiKey, notify }) {
 		const key = await apiKey();
 		if (!key) throw new Error("No API key: /login first.");
 		const r = await vouchers.redeem(ctx(), key, { now: true });
+		if (r.credited_usd) onFunded?.();
 		return `Deposited $${r.credited_usd.toFixed(2)} (${r.redeemed} vouchers). Doing it now skips the random wait, so the deposit time can be matched to the payment.`;
 	}
 
@@ -150,5 +154,5 @@ export function createFunding({ origin, apiKey, notify }) {
 		}
 	};
 	process.once("exit", () => release?.());
-	return { buy, status, resume, redeemNow, stop };
+	return { buy, status, resume, redeemNow, stop, heldDollars: () => vouchers.summary(ctx()).held_cents / 100 };
 }
