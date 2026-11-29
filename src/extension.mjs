@@ -3,7 +3,7 @@
 //
 //   provider   obscurify: plain models (direct, or unlinkable through the local proxy) and
 //              <name>:encrypted models (encrypted to an attested TEE, tools as text)
-//   firewall   paths, identity and secrets replaced before anything leaves; tool calls translated back
+//   privacy screen   paths, identity and secrets replaced before anything leaves; tool calls translated back
 //   edge       every fetch: fingerprint headers stripped, second redaction pass, Tor, pi's phone-home blocked
 //   context    skills and AGENTS.md files that describe you, not the project, stay home
 //   sandbox    the model's shell in a bubblewrap jail, file tools fenced to the project
@@ -18,7 +18,7 @@ import { createBashToolDefinition, getPackageDir } from "@earendil-works/pi-codi
 import { edge, installEdge } from "./edge.mjs";
 import { Firewall, knownSecrets } from "./firewall.mjs";
 import { createFunding, METHODS } from "./fund.mjs";
-import { catalogue, ensureProxy, ORIGIN, PROXY_URL, privacyLabel, registerProviders, TOR_PROXY_URL } from "./providers.mjs";
+import { catalogue, ensureProxy, loadCatalogue, ORIGIN, PROXY_URL, privacyLabel, registerProviders, TOR_PROXY_URL } from "./providers.mjs";
 import { fence, jail, jailEnv, sandboxAvailable } from "./sandbox.mjs";
 import { agentDir, load, ownDir, save } from "./settings.mjs";
 import { createTeeRoute, plaintextTest, TEE_BASE } from "./tee.mjs";
@@ -249,7 +249,7 @@ export default function obscurify(pi) {
 	const status = (ctx) => {
 		uiCtx = ctx.hasUI ? ctx : uiCtx;
 		const hidden = fw ? [...fw.hidden.values()].reduce((a, b) => a + b, 0) : 0;
-		const shield = S.firewall ? `firewall${hidden ? ` (${hidden} hidden)` : ""}` : "FIREWALL OFF";
+		const shield = S.firewall ? `privacy screen${hidden ? ` (${hidden} hidden)` : ""}` : "PRIVACY SCREEN OFF";
 		const isTee = String(ctx.model?.baseUrl ?? "").startsWith(TEE_BASE);
 		const bits = [privacyLabel(ctx.model)];
 		if (isTee && teeLine()) bits.push(teeLine());
@@ -306,10 +306,12 @@ export default function obscurify(pi) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		uiCtx = ctx.hasUI ? ctx : uiCtx;
+		// The footer's ZDR and uncensored words come from the live catalogue; redraw once it's in.
+		loadCatalogue(AbortSignal.timeout(20_000)).then(() => status(uiCtx ?? ctx), () => {});
 		try {
 			firewall(ctx);
 		} catch (e) {
-			notify(`obscurify-code: the firewall failed to start, so model requests are blocked: ${e.message}`, "error");
+			notify(`obscurify-code: the privacy screen failed to start, so model requests are blocked: ${e.message}`, "error");
 		}
 		// A settings file that exists but can't be read: the strict defaults apply (jailed, offline,
 		// personal context kept home), which can surprise a setup that relies on that file. Say so.
@@ -449,7 +451,7 @@ export default function obscurify(pi) {
 	pi.registerTool({ ...bash, execute: (id, params, signal, onUpdate, ctx) => createBashToolDefinition(ctx.cwd, { spawnHook }).execute(id, params, signal, onUpdate, ctx) });
 
 	pi.registerCommand("wire", {
-		description: "Show exactly what the last request sent (headers and body, after the firewall)",
+		description: "Show exactly what the last request sent (headers and body, after the privacy screen)",
 		handler: async (args, ctx) => {
 			const n = Math.max(1, Math.min(WIRE_KEEP, Number.parseInt(args, 10) || 1));
 			const entries = wire.slice(-n);
@@ -556,7 +558,7 @@ export default function obscurify(pi) {
 	});
 
 	pi.registerCommand("privacy", {
-		description: "What the provider sees: route, encryption, firewall, sandbox, Tor and what's sent with every request",
+		description: "What the provider sees: route, encryption, privacy screen, sandbox, Tor and what's sent with every request",
 		getArgumentCompletions: (p) => ["share-context on", "share-context off", "share-context on default", "share-context off default"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
 		handler: async (args, ctx) => {
 			const { a, keep } = toggle(args);
@@ -580,7 +582,7 @@ export default function obscurify(pi) {
 			ctx.ui.notify(
 				[
 					`Route: ${privacyLabel(ctx.model)}${String(ctx.model?.baseUrl ?? "").startsWith(TEE_BASE) && teeLine() ? ` · ${teeLine()}` : ""}`,
-					`Firewall: ${S.firewall ? "on" : "OFF (OBSCURIFY_CODE_FIREWALL)"}. The provider sees this project and your home folder under stand-in names (obscured/project, obscured/home).`,
+					`Privacy screen: ${S.firewall ? "on" : "OFF (OBSCURIFY_CODE_PRIVACY_SCREEN)"}. The provider sees this project and your home folder under stand-in names (obscured/project, obscured/home).`,
 					`Known secret values: ${f.known.length} (from the environment and .env files)`,
 					`Hidden so far:\n${hidden}`,
 					`Tor: ${S.tor ? `on (${S.torProxy})` : "off"} · ${sandboxState()}`,

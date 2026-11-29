@@ -46,6 +46,28 @@ const KNOWN = {
 /** id -> { categories, e2ee } from the live catalogue, for the privacy line in the footer. */
 export const catalogue = new Map(Object.entries(KNOWN).map(([id, k]) => [id, { categories: k.categories ?? [], e2ee: !!k.e2ee }]));
 
+// Which models Obscurify itself counts as uncensored (they need Pro): its /uncensored_models list.
+// Until that has loaded, the same keywords the server uses.
+const uncensored = new Set();
+const UNCENSORED_WORDS = /abliterat|uncensor|heretic|derestrict|unfilter|venice/i;
+export const isUncensored = (id) => (uncensored.size ? uncensored.has(unencrypted(id)) : UNCENSORED_WORDS.test(unencrypted(id)));
+
+/**
+ * Loads the live catalogue (ZDR, TEE) and the uncensored list for the footer. Needed even when
+ * models.json defines the provider and pi never asks us for models.
+ */
+export async function loadCatalogue(signal) {
+	const list = fetch(`${ORIGIN}/uncensored_models`, { signal }).then(async (r) => {
+		if (!r.ok) return;
+		const ids = (await r.json()).uncensored_models;
+		if (Array.isArray(ids) && ids.length) {
+			uncensored.clear();
+			for (const id of ids) uncensored.add(id);
+		}
+	});
+	await Promise.allSettled([fetchCatalogue(signal), list]);
+}
+
 let live; // one /v1/models fetch shared by every provider
 async function fetchCatalogue(signal) {
 	live ??= fetch(`${BASE_URL}/models`, { signal }).then(async (r) => {
@@ -217,6 +239,6 @@ export function privacyLabel(model) {
 	// The TEE layer's own line (attestation and receipts) is added by the extension. Otherwise only
 	// a ZDR route is worth a word.
 	if (!url.startsWith(TEE_BASE) && info?.categories.includes("Zero retention")) bits.push("ZDR");
-	if (/uncensored|abliterat|heretic/.test(model.id)) bits.push("uncensored");
+	if (isUncensored(model.id)) bits.push("uncensored");
 	return bits.join(" · ");
 }

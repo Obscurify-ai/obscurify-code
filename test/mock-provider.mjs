@@ -86,6 +86,10 @@ let n = 0;
 createServer(async (req, res) => {
 	let raw = "";
 	for await (const chunk of req) raw += chunk;
+	if (req.url.endsWith("/uncensored_models")) {
+		res.setHeader("content-type", "application/json");
+		return res.end(JSON.stringify({ uncensored_models: ["deepseek/deepseek-v4.1-flash-uncensored"] }));
+	}
 	if (req.url.endsWith("/models")) {
 		res.setHeader("content-type", "application/json");
 		return res.end(JSON.stringify({ data: [

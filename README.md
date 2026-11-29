@@ -5,7 +5,7 @@ A coding agent that keeps your machine out of the prompt. It is a [pi](https://p
 - **Obscurify's models**: 300+ tool-calling models behind one account that is just a random code (no email, phone or password).
 - **Unlinkable sessions**: through the local `unlinkable-inference` proxy, each conversation is paid from a wallet of blind-signed vouchers with its own session secret. The server can't tell which account a chat came from or which other chats it goes with.
 - **Encrypted mode (TEE)**: requests are encrypted on your machine to a key inside an Intel TDX enclave, after checking that enclave's attestation. Not even Obscurify's server can read the prompt or the reply. Tool calls work, and every reply's signed receipt is checked.
-- **A repo firewall**: the model sees your project as `/obscured/project` and your secrets as placeholders. Tool calls are translated back before they run, so edits land on the real files with the real values.
+- **A privacy screen**: the model sees your project as `/obscured/project` and your secrets as placeholders. Tool calls are translated back before they run, so edits land on the real files with the real values.
 - **Tor**: one switch sends everything through Tor, and Obscurify is reached at its onion address.
 - **A sandbox**: the model's shell runs in a bubblewrap jail that can't see your home, your keys or your agents, and the file tools are fenced to the project.
 - **Private funding**: `/fund 20 xmr` buys blind vouchers with no account attached and deposits them after a random wait.
@@ -61,9 +61,9 @@ One provider, `obscurify`, with three routes:
 | direct | plain models otherwise (or `OBSCURIFY_ROUTE=direct`) | The prompt and your account (the API key), not your identity |
 | encrypted | the `:encrypted` models, such as `glm-5.3-flash:encrypted` | Your account, the model name, sizes, timing and token counts. Not the prompt, the reply or the tool calls |
 
-The plain route is chosen once at start and written into the provider's address, so what the footer says is where requests go. Pick a model with `/model`. The footer shows the route, `ZDR` when the model's route keeps nothing (and nothing otherwise), the firewall, the sandbox and Tor. For example: `encrypted (account key) · TEE verified · receipts 4/4 · firewall (12 hidden) · sandbox · Tor`. `TEE verified` appears once an attestation has passed.
+The plain route is chosen once at start and written into the provider's address, so what the footer says is where requests go. Pick a model with `/model`. The footer shows the route, `ZDR` when the model's route keeps nothing (and nothing otherwise), `uncensored` when Obscurify lists the model as uncensored, the privacy screen, the sandbox and Tor. For example: `encrypted (account key) · TEE verified · receipts 4/4 · privacy screen (12 hidden) · sandbox · Tor`. `TEE verified` appears once an attestation has passed.
 
-Other pi providers still work, and the firewall, sandbox and Tor apply to them too. The footer then names the provider and says it isn't Obscurify.
+Other pi providers still work, and the privacy screen, sandbox and Tor apply to them too. The footer then names the provider and says it isn't Obscurify.
 
 ## Encrypted mode (TEE)
 
@@ -92,9 +92,11 @@ The call tag carries a random part that changes every run, such as `<tool_call_9
 
 Each check is written, without content, to `tee-audit.jsonl` in obscurify-code's directory (`~/.obscurify-code/agent/obscurify-code/` under the launcher, `~/.pi/agent/obscurify-code/` as a package).
 
-## The firewall
+## The privacy screen
 
-The firewall rewrites every model request on its way out:
+The longer explanation is in [docs/privacy-screen.md](docs/privacy-screen.md).
+
+The privacy screen rewrites every model request on its way out:
 
 | On your machine | What the model sees |
 |---|---|
@@ -116,7 +118,7 @@ It covers the whole request: tool results, bash output, file contents, your mess
 - **pi's payload hook**
 - **the process's `fetch`**, which catches model calls pi doesn't send through that hook, such as compaction summaries
 
-It fails closed: if the firewall can't start, model requests are refused, not sent unredacted.
+It fails closed: if the privacy screen can't start, model requests are refused, not sent unredacted.
 
 **Translated back.** Placeholders in tool calls are restored before the calls run:
 - `edit` on `/obscured/project/config.js` replacing `OBSC_SECRET_…` writes the real secret into the real file
@@ -133,7 +135,7 @@ On disk nothing changes: sessions keep the real text. The same secret gets the s
 - It hides paths and secrets, not meaning. If you write your name, the model reads it.
 - It can't stop the model *using* a secret through a tool. What it guarantees is that the provider never reads the secret.
 - The `fetch` pass covers providers that pi reaches over HTTP with a JSON body. A provider on a WebSocket gets only the payload-hook pass, which misses compaction calls.
-- `OBSCURIFY_CODE_FIREWALL=0` turns it off, and the footer then says `FIREWALL OFF`.
+- `OBSCURIFY_CODE_PRIVACY_SCREEN=0` turns it off, and the footer then says `PRIVACY SCREEN OFF`. (The old name, `OBSCURIFY_CODE_FIREWALL`, still works.)
 
 ## Tor
 
@@ -177,7 +179,7 @@ The unlinkable proxy then turns that balance into its own session vouchers. The 
 
 | | |
 |---|---|
-| `/privacy` | The route, encryption, firewall counts (never values), Tor, the sandbox, and the context that is loaded or kept home. `share-context on|off` |
+| `/privacy` | The route, encryption, privacy screen counts (never values), Tor, the sandbox, and the context that is loaded or kept home. `share-context on|off` |
 | `/wire [n]` | The last *n* model requests exactly as they left the process: URL, headers and body. For encrypted models, the sealed request. `/wire save` writes them to a file |
 | `/tor` | `on`, `off`, `check` |
 | `/sandbox` | `on`, `off`, `net on`, `net off` |
@@ -189,7 +191,7 @@ The unlinkable proxy then turns that balance into its own session vouchers. The 
 |---|---|
 | `OBSCURIFY_API_KEY` | Your API key (or `/login`) |
 | `OBSCURIFY_CODE_DIR` | The launcher's config directory, default `~/.obscurify-code/agent` |
-| `OBSCURIFY_CODE_FIREWALL=0` | Firewall off |
+| `OBSCURIFY_CODE_PRIVACY_SCREEN=0` | Privacy screen off |
 | `OBSCURIFY_TOR=1`, `OBSCURIFY_TOR_PROXY` | Tor on; its SOCKS proxy (default `socks5://127.0.0.1:9050`) |
 | `OBSCURIFY_SANDBOX=0/1`, `OBSCURIFY_SANDBOX_NETWORK=1` | Sandbox off or on; network in the sandbox |
 | `OBSCURIFY_SHARE_CONTEXT=1` | Send personal skills and context files |
@@ -220,7 +222,7 @@ The e2e test runs the real binary under `strace` against a scripted model on loc
 - ordinary auth code that must pass untouched
 
 It checks:
-- **Firewall:** the model reads, `cat`s, edits by quoting placeholders and stand-ins, compacts, and resumes in a new process; a leaky extension injects real paths and secrets, and a run with the firewall broken must send nothing.
+- **Privacy screen:** the model reads, `cat`s, edits by quoting placeholders and stand-ins, compacts, and resumes in a new process; a leaky extension injects real paths and secrets, and a run with the privacy screen broken must send nothing.
 - **Tor:** a stand-in SOCKS proxy records where every connection asks to go.
 - **Sandbox:** the model's shell tries to reach `~/.ssh`, secret variables, the agent socket and loopback, and to write outside the project, then a long command is aborted.
 - **Encrypted mode:** its tool-text layer runs against the mock, with calls split across stream chunks.

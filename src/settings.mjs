@@ -41,7 +41,7 @@ export function load() {
 	s.sandbox = bool(env.OBSCURIFY_SANDBOX) ?? s.sandbox;
 	s.sandboxNetwork = bool(env.OBSCURIFY_SANDBOX_NETWORK) ?? s.sandboxNetwork;
 	s.shareContext = bool(env.OBSCURIFY_SHARE_CONTEXT) ?? s.shareContext;
-	s.firewall = bool(env.OBSCURIFY_CODE_FIREWALL) ?? true;
+	s.firewall = bool(env.OBSCURIFY_CODE_PRIVACY_SCREEN) ?? bool(env.OBSCURIFY_CODE_FIREWALL) ?? true; // the privacy screen (old name: firewall)
 	return s;
 }
 

@@ -1,4 +1,4 @@
-// The repo firewall: what the model provider sees instead of your machine.
+// The privacy screen: what the model provider sees instead of your machine.
 //
 // Every outgoing request is rewritten at the last moment (the final payload, after every other
 // extension has run): the project directory becomes /obscured/project, your home /obscured/home,

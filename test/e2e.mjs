@@ -352,7 +352,7 @@ try {
 	const s3 = await run([], [{ type: "prompt", message: "STEP1 again" }], join(root, "trace3")).catch((e) => ({ events: [], stderr: String(e) }));
 	const after = readFileSync(record, "utf8").trim().split("\n").length;
 	check(after === before, `with the firewall broken, no request reached the model (${after - before} did)`);
-	const said = JSON.stringify(s3.events).match(/firewall[^"]{0,120}/)?.[0];
+	const said = JSON.stringify(s3.events).match(/privacy screen[^"]{0,120}/)?.[0];
 	check(!!said, `the user is told why (${said ?? "nothing said"})`);
 	rmSync(keyFile, { recursive: true });
 	renameSync(`${keyFile}.bak`, keyFile);

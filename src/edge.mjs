@@ -57,7 +57,7 @@ export function installEdge() {
 		if (isModelRequest(parsed) || (edge.required && body && typeof body !== "string" && /\/(chat\/completions|messages|responses)\b/.test(url))) {
 			// Fail closed: with the firewall on, no model request leaves without it.
 			if (edge.required && !edge.redact) {
-				throw new Error("obscurify-code: the firewall isn't ready (see the error above), so this request was not sent. OBSCURIFY_CODE_FIREWALL=0 sends without it.");
+				throw new Error("obscurify-code: the privacy screen isn't ready (see the error above), so this request was not sent. OBSCURIFY_CODE_PRIVACY_SCREEN=0 sends without it.");
 			}
 			if (edge.redact && parsed) {
 				const redacted = edge.redact(parsed);
