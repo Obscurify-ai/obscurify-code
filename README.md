@@ -59,15 +59,15 @@ One provider, `obscurify`, with three routes:
 |---|---|---|
 | unlinkable | plain models, when `unlinkable-inference` is installed (or `OBSCURIFY_ROUTE=unlinkable`) | The prompt, but not which account sent it, or which other chats it goes with |
 | direct | plain models otherwise (or `OBSCURIFY_ROUTE=direct`) | The prompt and your account (the API key), not your identity |
-| encrypted | the `<tee id>:encrypted` models, such as `tee/glm-5.3-flash:encrypted` | Your account, the model name, sizes, timing and token counts. Not the prompt, the reply or the tool calls |
+| encrypted | the `:encrypted` models, such as `glm-5.3-flash:encrypted` | Your account, the model name, sizes, timing and token counts. Not the prompt, the reply or the tool calls |
 
-The plain route is chosen once at start and written into the provider's address, so what the footer says is where requests go. Pick a model with `/model`. The footer shows the route, what the model's own route promises, the firewall, the sandbox and Tor. For example: `encrypted to enclave (account key) · enclave verified (release approved) · receipts 4/4 · firewall (12 hidden) · sandbox · Tor`.
+The plain route is chosen once at start and written into the provider's address, so what the footer says is where requests go. Pick a model with `/model`. The footer shows the route, `ZDR` when the model's route keeps nothing (and nothing otherwise), the firewall, the sandbox and Tor. For example: `encrypted (account key) · TEE verified · receipts 4/4 · firewall (12 hidden) · sandbox · Tor`. `TEE verified` appears once an attestation has passed.
 
 Other pi providers still work, and the firewall, sandbox and Tor apply to them too. The footer then names the provider and says it isn't Obscurify.
 
 ## Encrypted mode (TEE)
 
-Every model Obscurify runs in an enclave (`e2ee: true` in `/v1/models`) is also listed as `<id>:encrypted`. The plain `tee/…` entry is sent unencrypted, to a host that is merely in an enclave. For every request to an `:encrypted` model, obscurify-code:
+Every model Obscurify runs in an enclave (`e2ee: true` in `/v1/models`) is also listed as `<name>:encrypted` (`glm-5.3-flash:encrypted` for the server's `tee/glm-5.3-flash`; the older `tee/glm-5.3-flash:encrypted` id still works). The plain `tee/…` entry is sent unencrypted, to a host that is merely in an enclave. For every request to an `:encrypted` model, obscurify-code:
 
 1. **Attests.** Asks for the enclave's attestation, bound to a fresh random nonce, and verifies it with [tee-verify](https://github.com/Obscurify-ai/tee-verify). That covers the nonce binding, Intel's DCAP signature on the TDX quote, the measured gateway code, and the release approved on Base. Nothing is sent if any check fails. In practice this takes about 0.7 seconds.
 2. **Encrypts.** Encrypts every message to the attested key: secp256k1 ECDH, HKDF-SHA256, AES-256-GCM. It refuses to send a request unless every message is only a role and encrypted content, with no `tools` field. A broken encryption step can never fall back to a plain request.

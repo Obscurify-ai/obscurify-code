@@ -319,7 +319,7 @@ try {
 	// Encrypted mode's tool-text layer, offline: tools travel as text, the reply comes back as
 	// ordinary tool calls. (Attestation, encryption and receipts are tested live, test/prod-smoke.sh.)
 	const before5 = readFileSync(record, "utf8").trim().split("\n").length;
-	const s5 = await run([], [{ type: "prompt", message: "STEP5 read config.js with the tee model" }, { type: "compact" }], join(root, "trace-tee"), { provider: "obscurify", model: "tee/glm-5.3-flash:encrypted", env: { OBSCURIFY_TEE_PLAINTEXT_TEST_URL: `http://127.0.0.1:${port}/v1` } });
+	const s5 = await run([], [{ type: "prompt", message: "STEP5 read config.js with the tee model" }, { type: "compact" }], join(root, "trace-tee"), { provider: "obscurify", model: "glm-5.3-flash:encrypted", env: { OBSCURIFY_TEE_PLAINTEXT_TEST_URL: `http://127.0.0.1:${port}/v1` } });
 	const teeReqs = readFileSync(record, "utf8").trim().split("\n").slice(before5).map((l) => JSON.parse(l)).filter((r) => String(r.body?.model).startsWith("tee/"));
 	const ends5 = s5.events.filter((e) => e.type === "tool_execution_end");
 	check(teeReqs.length === 4, `the tee model got 3 turns and a compaction (${teeReqs.length} requests)`);

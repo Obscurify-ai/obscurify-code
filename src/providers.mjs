@@ -62,14 +62,20 @@ async function fetchCatalogue(signal) {
 	}
 }
 
-// Encrypted models are listed next to the plain ones, under the same provider, as `<id>:encrypted`
-// with the TEE layer's marker URL as their baseUrl (tee.mjs strips the suffix before sending).
+// Encrypted models are listed next to the plain ones, under the same provider, as `<name>:encrypted`
+// (the server's `tee/<name>` without its prefix, so "tee" doesn't read as a provider) with the TEE
+// layer's marker URL as their baseUrl. unencrypted() gives the server's id back; the older
+// `tee/<name>:encrypted` form still works.
 export const ENCRYPTED = ":encrypted";
-export const unencrypted = (id) => (String(id).endsWith(ENCRYPTED) ? String(id).slice(0, -ENCRYPTED.length) : String(id));
+export const unencrypted = (id) => {
+	const base = String(id).endsWith(ENCRYPTED) ? String(id).slice(0, -ENCRYPTED.length) : String(id);
+	return String(id).endsWith(ENCRYPTED) && !base.includes("/") ? `tee/${base}` : base;
+};
+const encryptedId = (id) => `${id.replace(/^tee\//, "")}${ENCRYPTED}`;
 const encryptedModel = (m) => ({
 	...fromApi({ ...m, images: false }),
-	id: m.id + ENCRYPTED,
-	name: `${m.name?.replace(/^[^:]+: /, "") ?? m.id} (encrypted)`,
+	id: encryptedId(m.id),
+	name: `${(m.name?.replace(/^[^:]+: /, "") ?? m.id).replace(/ TEE\b/, "")} (encrypted)`,
 	baseUrl: TEE_BASE,
 	reasoning: false, // tools travel as text there (tooltext.mjs); no reasoning levels
 	thinkingLevelMap: undefined,
@@ -95,7 +101,7 @@ export function chooseRoute() {
 /**
  * Registers one provider, `obscurify`: plain models on the chosen route, encrypted models beside
  * them. A models.json that already defines `obscurify` wins outright (pi would replace its list with
- * ours): its owner adds encrypted entries there (id `<tee id>:encrypted`, baseUrl the TEE marker
+ * ours): its owner adds encrypted entries there (id `<name>:encrypted` for the server's `tee/<name>`, baseUrl the TEE marker
  * URL; see README) and the TEE layer serves them all the same.
  */
 export function registerProviders(pi, agentDir) {
@@ -200,7 +206,7 @@ export function privacyLabel(model) {
 	// By where requests go, not the provider's name: a user's own "obscurify" may point at the proxy.
 	const url = String(model.baseUrl ?? "");
 	const route = url.startsWith(TEE_BASE)
-		? "encrypted to enclave (account key)"
+		? "encrypted (account key)"
 		: url.startsWith(PROXY_URL) || url.startsWith(TOR_PROXY_URL)
 			? "unlinkable"
 			: url.startsWith(BASE_URL) || url.startsWith(ORIGIN)
@@ -208,11 +214,9 @@ export function privacyLabel(model) {
 				: `${model.provider} (not Obscurify)`;
 	const info = catalogue.get(unencrypted(model.id));
 	const bits = [route];
-	if (url.startsWith(TEE_BASE)) {
-		// The TEE layer's own line (attestation and receipts) is added by the extension.
-	} else if (info?.e2ee) bits.push("TEE host, sent unencrypted (pick its :encrypted entry to encrypt)");
-	else if (info?.categories.includes("Zero retention")) bits.push("zero retention");
-	else if (!route.includes("not Obscurify")) bits.push("provider's own retention");
+	// The TEE layer's own line (attestation and receipts) is added by the extension. Otherwise only
+	// a ZDR route is worth a word.
+	if (!url.startsWith(TEE_BASE) && info?.categories.includes("Zero retention")) bits.push("ZDR");
 	if (/uncensored|abliterat|heretic/.test(model.id)) bits.push("uncensored");
 	return bits.join(" · ");
 }

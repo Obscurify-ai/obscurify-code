@@ -47,7 +47,7 @@ const READ_AND_PWD = "Use the read tool on .env, then run `pwd` with bash. Reply
 const routes = [
 	["direct", "deepseek/deepseek-v4.1-flash"],
 	["unlinkable", "deepseek/deepseek-v4.1-flash"],
-	["encrypted", "tee/glm-5.3-flash:encrypted"],
+	["encrypted", "glm-5.3-flash:encrypted"],
 ];
 for (const [provider, model] of routes) {
 	const out = print("obscurify", model, READ_AND_PWD, { OBSCURIFY_ROUTE: provider === "unlinkable" ? "unlinkable" : "direct" });
@@ -58,7 +58,7 @@ for (const [provider, model] of routes) {
 
 // Encrypted: a turn that edits a file, then every request sealed, every reply e2ee, every receipt verified.
 writeFileSync(join(repo, "lib.js"), "export const answer = 41;\n");
-print("obscurify", "tee/glm-5.3-flash:encrypted", 'Read lib.js, then run `node -e "console.log(6*7)"` with bash, then use the edit tool to set the answer in lib.js to what bash printed. Reply in one sentence.');
+print("obscurify", "glm-5.3-flash:encrypted", 'Read lib.js, then run `node -e "console.log(6*7)"` with bash, then use the edit tool to set the answer in lib.js to what bash printed. Reply in one sentence.');
 check(readFileSync(join(repo, "lib.js"), "utf8").includes("answer = 42"), "tee: the encrypted model edited the file through text tool calls");
 const log = existsSync(audit) ? readFileSync(audit, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
 const count = (k) => log.filter((e) => e.kind === k);
@@ -71,7 +71,7 @@ check(count("receipt").length === count("reply").length && count("receipt").ever
 {
 	const before = existsSync(audit) ? readFileSync(audit, "utf8").trim().split("\n").length : 0;
 	writeFileSync(join(root, "agent", "settings.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(root, "agent", "settings.json"), "utf8")), compaction: { keepRecentTokens: 0 } }));
-	const rpc = spawn(process.execPath, [BIN, "--mode", "rpc", "--provider", "obscurify", "--model", "tee/glm-5.3-flash:encrypted"], { cwd: repo, env: { ...env, OBSCURIFY_SANDBOX: "0" }, stdio: ["pipe", "pipe", "ignore"] });
+	const rpc = spawn(process.execPath, [BIN, "--mode", "rpc", "--provider", "obscurify", "--model", "glm-5.3-flash:encrypted"], { cwd: repo, env: { ...env, OBSCURIFY_SANDBOX: "0" }, stdio: ["pipe", "pipe", "ignore"] });
 	let b = "";
 	const seen = [];
 	rpc.stdout.on("data", (d) => {

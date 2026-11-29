@@ -2,7 +2,7 @@
 // or run the `obscurify-code` launcher, which is pi with this extension built in and its own config.
 //
 //   provider   obscurify: plain models (direct, or unlinkable through the local proxy) and
-//              <tee id>:encrypted models (encrypted to an attested enclave, tools as text)
+//              <name>:encrypted models (encrypted to an attested TEE, tools as text)
 //   firewall   paths, identity and secrets replaced before anything leaves; tool calls translated back
 //   edge       every fetch: fingerprint headers stripped, second redaction pass, Tor, pi's phone-home blocked
 //   context    skills and AGENTS.md files that describe you, not the project, stay home
@@ -240,9 +240,8 @@ export default function obscurify(pi) {
 		const s = tee.stats;
 		if (plaintextTest) return "TEST MODE: NOT ENCRYPTED";
 		if (tee.stopped()) return "ENCRYPTED MODE STOPPED (receipt failed)";
-		if (!s.attested) return "enclave checked before each request";
-		const release = s.lastRelease === "pass" ? "release approved" : "release NOT checked";
-		return `enclave verified (${release}) · receipts ${s.receiptsOk}/${s.receipts}${s.unchecked ? ` (${s.unchecked} not fetched)` : ""}${s.pending ? ` +${s.pending} checking` : ""}`;
+		if (!s.attested) return "";
+		return `TEE verified${s.lastRelease === "pass" ? "" : " (release NOT checked)"} · receipts ${s.receiptsOk}/${s.receipts}${s.unchecked ? ` (${s.unchecked} not fetched)` : ""}${s.pending ? ` +${s.pending} checking` : ""}`;
 	};
 
 	// The footer line, and the same state as a file per session for front ends that can't show a
@@ -253,7 +252,7 @@ export default function obscurify(pi) {
 		const shield = S.firewall ? `firewall${hidden ? ` (${hidden} hidden)` : ""}` : "FIREWALL OFF";
 		const isTee = String(ctx.model?.baseUrl ?? "").startsWith(TEE_BASE);
 		const bits = [privacyLabel(ctx.model)];
-		if (isTee) bits.push(teeLine());
+		if (isTee && teeLine()) bits.push(teeLine());
 		bits.push(shield, sandboxState());
 		if (S.tor) bits.push("Tor");
 		if (lowBalanceUsd !== null) bits.push(`LOW BALANCE ($${lowBalanceUsd.toFixed(2)} — /fund)`);
@@ -580,7 +579,7 @@ export default function obscurify(pi) {
 			}
 			ctx.ui.notify(
 				[
-					`Route: ${privacyLabel(ctx.model)}${String(ctx.model?.baseUrl ?? "").startsWith(TEE_BASE) ? ` · ${teeLine()}` : ""}`,
+					`Route: ${privacyLabel(ctx.model)}${String(ctx.model?.baseUrl ?? "").startsWith(TEE_BASE) && teeLine() ? ` · ${teeLine()}` : ""}`,
 					`Firewall: ${S.firewall ? "on" : "OFF (OBSCURIFY_CODE_FIREWALL)"}. The provider sees this project and your home folder under stand-in names (obscured/project, obscured/home).`,
 					`Known secret values: ${f.known.length} (from the environment and .env files)`,
 					`Hidden so far:\n${hidden}`,
