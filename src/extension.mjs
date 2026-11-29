@@ -306,7 +306,7 @@ export default function obscurify(pi) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		uiCtx = ctx.hasUI ? ctx : uiCtx;
-		// The footer's ZDR and uncensored words come from the live catalogue; redraw once it's in.
+		// The footer's ZDR comes from the live catalogue; redraw once it's in.
 		loadCatalogue(AbortSignal.timeout(20_000)).then(() => status(uiCtx ?? ctx), () => {});
 		try {
 			firewall(ctx);

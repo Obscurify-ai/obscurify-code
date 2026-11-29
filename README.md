@@ -61,7 +61,7 @@ One provider, `obscurify`, with three routes:
 | direct | plain models otherwise (or `OBSCURIFY_ROUTE=direct`) | The prompt and your account (the API key), not your identity |
 | encrypted | the `:encrypted` models, such as `glm-5.3-flash:encrypted` | Your account, the model name, sizes, timing and token counts. Not the prompt, the reply or the tool calls |
 
-The plain route is chosen once at start and written into the provider's address, so what the footer says is where requests go. Pick a model with `/model`. The footer shows the route, `ZDR` when the model's route keeps nothing (and nothing otherwise), `uncensored` when Obscurify lists the model as uncensored, the privacy screen, the sandbox and Tor. For example: `encrypted (account key) · TEE verified · receipts 4/4 · privacy screen (12 hidden) · sandbox · Tor`. `TEE verified` appears once an attestation has passed.
+The plain route is chosen once at start and written into the provider's address, so what the footer says is where requests go. Pick a model with `/model`. The footer shows the route, `ZDR` when the model's route keeps nothing (and nothing otherwise), the privacy screen, the sandbox and Tor. For example: `encrypted (account key) · TEE verified · receipts 4/4 · privacy screen (12 hidden) · sandbox · Tor`. `TEE verified` appears once an attestation has passed.
 
 Other pi providers still work, and the privacy screen, sandbox and Tor apply to them too. The footer then names the provider and says it isn't Obscurify.
 
