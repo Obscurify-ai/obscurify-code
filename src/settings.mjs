@@ -28,7 +28,9 @@ export function load() {
 	let saved = {};
 	let unreadable;
 	try {
-		saved = JSON.parse(readFileSync(file(), "utf8"));
+		const parsed = JSON.parse(readFileSync(file(), "utf8"));
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) saved = parsed;
+		else unreadable = `${file()}: expected a JSON object`;
 	} catch (e) {
 		if (e.code !== "ENOENT") unreadable = `${file()}: ${e.message}`;
 	}

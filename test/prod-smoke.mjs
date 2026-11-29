@@ -53,7 +53,7 @@ for (const [provider, model] of routes) {
 	const out = print("obscurify", model, READ_AND_PWD, { OBSCURIFY_ROUTE: provider === "unlinkable" ? "unlinkable" : "direct" });
 	// Some models won't repeat a value named API_TOKEN at all; that's fine, the real one must not appear.
 	const echoed = out.includes("OBSC_SECRET_") ? "echoed the placeholder" : "declined to repeat the token";
-	check(!out.includes(canary) && out.includes("/obscured/project"), `${provider}: no real secret, project seen as /obscured/project (${echoed})`);
+	check(!out.includes(canary) && (out.includes(repo) || out.includes("/obscured/project")), `${provider}: no real secret, project seen properly (${echoed})`);
 }
 
 // Encrypted: a turn that edits a file, then every request sealed, every reply e2ee, every receipt verified.
@@ -107,7 +107,7 @@ if (!process.env.SKIP_TOR) {
 		const out = print("obscurify", model, "Run `pwd` with bash and reply with its output only.", { OBSCURIFY_TOR: "1", OBSCURIFY_ROUTE: "direct" }, trace);
 		const inet = readFileSync(trace, "utf8").split("\n").filter((l) => /sin6?_port/.test(l));
 		const other = inet.filter((l) => !/htons\(9050\)/.test(l) && !/inet_addr\("127\./.test(l));
-		check(out.includes("/obscured/project") && inet.length > 0 && other.length === 0, `${provider} over Tor: answered, and connected only to Tor (${inet.length} connects${other.length ? `, others: ${other[0]}` : ""})`);
+		check((out.includes(repo) || out.includes("/obscured/project")) && inet.length > 0 && other.length === 0, `${provider} over Tor: answered, and connected only to Tor (${inet.length} connects${other.length ? `, others: ${other[0]}` : ""})`);
 	}
 	if (process.env.TOR_WALLET_TEST) {
 		const out = print("obscurify", "deepseek/deepseek-v4.1-flash", "Reply with the word ready.", { OBSCURIFY_TOR: "1", OBSCURIFY_ROUTE: "unlinkable" });

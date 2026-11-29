@@ -14,6 +14,7 @@ const PLACEHOLDER = /OBSC_SECRET_[0-9a-f]{12}/;
 const text = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p.text ?? "").join("") : "");
 
 const KEYED = /apiKey = \\*"(OBSC_SECRET_[0-9a-f]{12})/;
+const JSON_PASS = /db_password\\*"\s*:\s*\\*"(OBSC_SECRET_[0-9a-f]{12})/;
 
 function plan(body) {
 	const msgs = body.messages ?? [];
@@ -38,10 +39,12 @@ function plan(body) {
 		}
 		return { text: "TEE done.", chunked: true };
 	}
-	// Compaction: summarise like a real model would, keeping the placeholder it saw in the edit.
+	// Compaction: summarise like a real model would, keeping the placeholders it saw.
 	if (!body.tools?.length) {
-		const ph = JSON.stringify(msgs).match(KEYED)?.[1] ?? "none";
-		return { text: `Summary: in /obscured/project/config.js, key was renamed: const apiKey = "${ph}";` };
+		const serialized = JSON.stringify(msgs);
+		const ph = serialized.match(KEYED)?.[1] ?? "none";
+		const jsonPh = serialized.match(JSON_PASS)?.[1] ?? "none";
+		return { text: `Summary: in /obscured/project/config.js, key was renamed: const apiKey = "${ph}"; and db_password="${jsonPh}" in secrets.json.` };
 	}
 	if (user.includes("STEP1")) {
 		switch (results.length) {
@@ -64,9 +67,11 @@ function plan(body) {
 	}
 	if (user.includes("STEP2")) {
 		if (results.length === 0) {
-			// The placeholder from earlier in the resumed session (the compaction summary keeps it).
-			const ph = JSON.stringify(msgs).match(KEYED)?.[1] ?? "NO_PLACEHOLDER_SEEN";
-			return { tool: "bash", args: { command: `grep -c '${ph}' /obscured/project/config.js; grep -c 'const apiKey' /obscured/project/config.js; echo "$HOME" "$PWD"` } };
+			// The placeholders from earlier in the resumed session (the compaction summary keeps them).
+			const serialized = JSON.stringify(msgs);
+			const ph = serialized.match(KEYED)?.[1] ?? "NO_PLACEHOLDER_SEEN";
+			const jsonPh = serialized.match(/db_password=\\*"(OBSC_SECRET_[0-9a-f]{12})/)?.[1] ?? "NO_JSON_PLACEHOLDER";
+			return { tool: "bash", args: { command: `grep -c '${ph}' /obscured/project/config.js; grep -c '${jsonPh}' /obscured/project/secrets.json; grep -c 'const apiKey' /obscured/project/config.js; echo "$HOME" "$PWD"` } };
 		}
 		return { text: "Checked." };
 	}
@@ -75,7 +80,11 @@ function plan(body) {
 			case 0: return { tool: "bash", args: { command: `ls ~/.ssh 2>&1 | head -1; echo "token=[$E2E_SECRET_TOKEN] sock=[$SSH_AUTH_SOCK]"; curl -s -m 3 -o /dev/null -w "%{http_code}" http://127.0.0.1:${process.env.PORT}/v1/models || echo NO_NET; touch /obscured/project/inside.txt && echo WROTE_INSIDE; touch /obscured/home/oc-e2e-outside.txt; echo end` } };
 			case 1: return { tool: "read", args: { path: "/obscured/home/.bashrc" } };
 			case 2: return { tool: "write", args: { path: "/obscured/home/oc-e2e-escape.txt", content: "escaped" } };
-			case 3: return { tool: "bash", args: { command: "sleep 31; echo SLEPT" } };
+			case 3: return { tool: "read", args: { path: "@/obscured/home/.bashrc" } };
+			case 4: return { tool: "read", args: { path: "file:///etc/passwd" } };
+			case 5: return { tool: "bash", args: { command: "ln -sf /obscured/home/oc-e2e-symlink-escape.txt /obscured/project/dangling-escape" } };
+			case 6: return { tool: "write", args: { path: "/obscured/project/dangling-escape", content: "symlink-escaped" } };
+			case 7: return { tool: "bash", args: { command: "sleep 31; echo SLEPT" } };
 			default: return { text: "Sandbox done." };
 		}
 	}

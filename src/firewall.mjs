@@ -20,8 +20,9 @@ import { createHmac } from "node:crypto";
 export const WORKSPACE = "/obscured/project";
 export const FAKE_HOME = "/obscured/home";
 const FAKE = { user: "obscured-user", host: "obscured-host", name: "Obscured User", email: "obscured-user@example.invalid" };
-// User names that say nothing about anyone; swapping them would rewrite ordinary words in code.
-const GENERIC_USERS = new Set(["root", "user", "node", "runner", "admin", "ubuntu", "app", "dev", "build", "ci", "vagrant", "docker", "nobody", "pi"]);
+// User names and host names that say nothing about anyone; swapping them would rewrite ordinary words in code.
+const GENERIC_USERS = new Set(["root", "user", "node", "runner", "admin", "ubuntu", "app", "dev", "build", "ci", "vagrant", "docker", "nobody", "pi", "main", "test", "max", "mark", "code", "git", "web", "ops", "mac", "bin", "sys", "www", "guest", "default", "owner", "local", "home", "work", "server", "client"]);
+const GENERIC_HOSTS = new Set(["localhost", "host", "server", "desktop", "laptop", "workstation", "work", "home", "main", "dev", "box", "node", "linux", "arch", "ubuntu", "debian", "fedora", "mac", "macbook", "darwin", "client", "app", "api", "web", "db", "test", "prod", "stage", "staging", "local", "default", "machine", "computer", "pc"]);
 const PREFIX = "OBSC_SECRET_";
 const PLACEHOLDER = /OBSC_SECRET_[0-9a-f]{12}/g;
 
@@ -46,13 +47,15 @@ const TOKEN_PATTERNS = [
 	/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, // JWT
 	/(?<=:\/\/[^\s:/@]{1,64}:)[^\s@/]{6,}(?=@)/g, // password in a URL
 ];
+const BEARER_HEADER = /(?<=\bAuthorization\s*:\s*Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi;
 
 // A secret-looking name given a literal value: either quoted (`password: "..."`, `"api_key":
 // "..."`) or a whole `NAME=value` / `name: value` line as in .env and YAML files. Expressions
 // (`token = getAccessToken(code)`) are code, not values, and are left alone.
-const SECRET_WORD = "(?:secret|token|passw(?:or)?d|passwd|api_?key|apikey|private_?key|access_?key|credential|mnemonic|seed_?phrase)";
+const SECRET_WORD = "(?:secret|token|passw(?:or)?d|passwd|api_?key|apikey|private_?key|access_?key|auth(?:orization)?|cookie|session_?key|dsn|database_?url|webhook|credential|mnemonic|seed_?phrase)";
 const QUOTED = new RegExp(`\\b[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*["']?\\s*[:=]\\s*(["'\`])([^"'\`\\s]{8,})\\1`, "gi");
-const LINE = new RegExp(`^(\\s*(?:export\\s+)?[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*\\s*[:=]\\s*)([^\\s"'\`#]{8,})[ \\t]*$`, "gim");
+const MNEMONIC = new RegExp(`\\b[A-Za-z0-9_.-]*(?:mnemonic|seed_?phrase)[A-Za-z0-9_.-]*["']?\\s*[:=]\\s*(["'\`])([a-z]{2,}(?:\\s+[a-z]{2,}){5,})\\1`, "gi");
+const LINE = new RegExp(`^(\\s*(?:export\\s+)?[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*\\s*[:=]\\s*)([^\\s"'\`]{8,})(?:[ \\t]+#.*)?[ \\t]*$`, "gim");
 
 // Payload fields that are opaque to us: ids, signatures, encrypted reasoning, base64 data.
 // Rewriting them corrupts the request.
@@ -91,84 +94,117 @@ export class Firewall {
 	 * @param {{name?: string, email?: string}} [o.git] @param {string[]} [o.remotes]
 	 * @param {string[]} [o.secrets] known secret values (env vars, .env files)
 	 */
-	constructor({ key, cwd, home, user, host, git = {}, remotes = [], secrets = [] }) {
+	constructor({ key, cwd, home, user, host, git = {}, remotes = [], secrets = [], initialBack = [], onBack } = {}) {
 		this.key = key;
 		this.cwd = cwd.length > 1 ? cwd.replace(/\/+$/, "") : "";
 		this.home = home.length > 1 ? home.replace(/\/+$/, "") : "";
 		/** placeholder -> real, for rehydrating tool calls */
-		this.back = new Map();
+		this.back = new Map(initialBack);
 		/** what was hidden, by kind, for /privacy (counts only, never values) */
 		this.hidden = new Map();
+		this.seen = new Map();
 		this.known = [...new Set(secrets)].filter((s) => s.length >= 8).sort((a, b) => b.length - a.length);
 		for (const s of this.known) this.placeholder(s);
 		// Identity swaps, all reversible (see rehydrate).
+		this.remoteSwaps = [];
+		for (const r of remotes) if (r && r.length > 6) this.remoteSwaps.push([r, this.placeholder(r), "git remote"]);
 		this.swaps = [];
-		for (const r of remotes) if (r && r.length > 6) this.swaps.push([r, this.placeholder(r), "git remote"]);
 		if (git.email && git.email.includes("@")) this.swaps.push([git.email, FAKE.email, "git email"]);
 		if (git.name && git.name.length >= 3) this.swaps.push([git.name, FAKE.name, "git name"]);
 		this.wordSwaps = [];
-		if (host && host.length >= 3 && !["localhost", "host"].includes(host)) this.wordSwaps.push([host, FAKE.host, "host name"]);
-		if (user && user.length >= 3 && !GENERIC_USERS.has(user)) this.wordSwaps.push([user, FAKE.user, "user name"]);
+		if (host && host.length >= 3 && !GENERIC_HOSTS.has(host.toLowerCase())) this.wordSwaps.push([host, FAKE.host, "host name"]);
+		if (user && user.length >= 3 && !GENERIC_USERS.has(user.toLowerCase())) this.wordSwaps.push([user, FAKE.user, "user name"]);
 		/** stand-in -> real, longest first */
-		this.reverse = [...this.swaps.filter(([, f]) => !f.startsWith(PREFIX)), ...this.wordSwaps].map(([r, f]) => [f, r]);
+		this.reverse = [...this.swaps, ...this.wordSwaps].map(([r, f]) => [f, r]).sort((a, b) => b[0].length - a[0].length);
 		this.wordSwaps = this.wordSwaps.map(([r, f, k]) => [new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(r)}(?![A-Za-z0-9_])`, "g"), f, k]);
+		// Only persist placeholders discovered dynamically during redaction (secrets.json, code tokens, etc.).
+		this.onBack = onBack;
 	}
 
 	placeholder(secret) {
 		const id = createHmac("sha256", this.key).update(secret).digest("hex").slice(0, 12);
 		const fake = PREFIX + id;
-		this.back.set(fake, secret);
+		if (!this.back.has(fake)) {
+			this.back.set(fake, secret);
+			this.onBack?.(fake, secret);
+		}
 		return fake;
 	}
 
-	count(kind) {
-		this.hidden.set(kind, (this.hidden.get(kind) ?? 0) + 1);
+	count(kind, item, enabled = true) {
+		if (!enabled) return;
+		let set = this.seen.get(kind);
+		if (!set) {
+			set = new Set();
+			this.seen.set(kind, set);
+		}
+		set.add(item);
+		this.hidden.set(kind, set.size);
 	}
 
 	/** Rewrites one string as the provider should see it. */
-	redact(text) {
+	redact(text, { count = true } = {}) {
 		if (typeof text !== "string" || text.length < 3) return text;
 		let out = text;
+		// Replace git remotes before token patterns so a remote with an embedded token doesn't leak the repo URL.
+		for (const [real, fake, kind] of this.remoteSwaps) {
+			if (out.includes(real)) {
+				out = out.split(real).join(fake);
+				this.count(kind, real, count);
+			}
+		}
 		for (const s of this.known) {
 			if (out.includes(s)) {
 				out = out.split(s).join(this.placeholder(s));
-				this.count("secret");
+				this.count("secret", s, count);
 			}
 		}
 		for (const pattern of TOKEN_PATTERNS) {
 			out = out.replace(pattern, (m) => {
 				if (m.includes(PREFIX)) return m; // already a placeholder (a second pass)
-				this.count("secret");
+				this.count("secret", m, count);
 				return this.placeholder(m);
 			});
 		}
+		out = out.replace(BEARER_HEADER, (m) => {
+			if (m.includes(PREFIX)) return m;
+			const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((r) => r.test(m)).length;
+			if (!looksSecret(m, true) && classes < 3) return m;
+			this.count("secret", m, count);
+			return this.placeholder(m);
+		});
 		out = out.replace(QUOTED, (m, quote, value) => {
 			if (!looksSecret(value, true)) return m;
-			this.count("secret");
+			this.count("secret", value, count);
+			return m.slice(0, m.length - value.length - 1) + this.placeholder(value) + quote;
+		});
+		out = out.replace(MNEMONIC, (m, quote, value) => {
+			if (value.includes(PREFIX)) return m;
+			this.count("secret", value, count);
 			return m.slice(0, m.length - value.length - 1) + this.placeholder(value) + quote;
 		});
 		out = out.replace(LINE, (m, head, value) => {
 			if (!looksSecret(value, true)) return m;
-			this.count("secret");
+			this.count("secret", value, count);
 			return head + this.placeholder(value) + m.slice(head.length + value.length);
 		});
 		for (const [real, fake, kind] of this.swaps) {
 			if (out.includes(real)) {
 				out = out.split(real).join(fake);
-				this.count(kind);
+				this.count(kind, real, count);
 			}
 		}
 		if (this.cwd && out.includes(this.cwd)) {
 			out = out.split(this.cwd).join(WORKSPACE);
-			this.count("project path");
+			this.count("project path", this.cwd, count);
 		}
 		if (this.home && out.includes(this.home)) {
 			out = out.split(this.home).join(FAKE_HOME);
-			this.count("home path");
+			this.count("home path", this.home, count);
 		}
 		for (const [re, fake, kind] of this.wordSwaps) {
-			out = out.replace(re, () => {
-				this.count(kind);
+			out = out.replace(re, (m) => {
+				this.count(kind, m, count);
 				return fake;
 			});
 		}
@@ -213,7 +249,7 @@ export class Firewall {
 	 * next request carries exactly what the model wrote (the prompt cache holds).
 	 */
 	reveal(text) {
-		if (typeof text !== "string" || !text.includes("obscured")) return text;
+		if (typeof text !== "string" || !/obscured/i.test(text)) return text;
 		let out = text;
 		if (this.cwd) out = out.split(WORKSPACE).join(this.cwd);
 		if (this.home) out = out.split(FAKE_HOME).join(this.home);
@@ -234,12 +270,17 @@ export class Firewall {
 		return input;
 	}
 
-	walk(value, fn, key) {
-		if (typeof value === "string") return key !== undefined && OPAQUE_KEYS.has(key) ? value : fn(value, key);
-		if (Array.isArray(value)) return value.map((v) => this.walk(v, fn));
+	walk(value, fn, key, inToolInput = false) {
+		if (typeof value === "string") return !inToolInput && key !== undefined && OPAQUE_KEYS.has(key) ? value : fn(value, key);
+		if (Array.isArray(value)) return value.map((v) => this.walk(v, fn, inToolInput ? key : undefined, inToolInput));
 		if (value && typeof value === "object") {
 			const out = {};
-			for (const [k, v] of Object.entries(value)) out[k] = OPAQUE_KEYS.has(k) && typeof v === "string" ? v : this.walk(v, fn, k);
+			const isAnthropicToolUse = value.type === "tool_use";
+			const isGeminiFnCall = key === "functionCall";
+			for (const [k, v] of Object.entries(value)) {
+				const nextInTool = inToolInput || (isAnthropicToolUse && k === "input") || (isGeminiFnCall && k === "args");
+				out[k] = !nextInTool && OPAQUE_KEYS.has(k) && typeof v === "string" ? v : this.walk(v, fn, k, nextInTool);
+			}
 			return out;
 		}
 		return value;
@@ -256,7 +297,9 @@ export function knownSecrets(env, envFiles) {
 		for (const line of text.split(/\r?\n/)) {
 			const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*)$/);
 			if (!m) continue;
-			const value = m[2].trim().replace(/^(['"])(.*)\1$/, "$2");
+			const rawVal = m[2].trim();
+			const quoted = rawVal.match(/^(["'])((?:\\.|(?!\1).)*)\1(?:\s+#.*)?$/);
+			const value = quoted ? quoted[2] : rawVal.replace(/\s+#.*$/, "").trim();
 			if (looksSecret(value, SECRET_NAME.test(m[1]))) out.push(value);
 		}
 	}

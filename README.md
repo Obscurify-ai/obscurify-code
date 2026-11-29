@@ -82,7 +82,7 @@ Every model Obscurify runs in an enclave (`e2ee: true` in `/v1/models`) is also 
 
 pi and your other extensions see ordinary tool calls.
 
-The call tag carries a random part that changes every run, such as `<tool_call_9f3k2a1b>`. A block quoted from a file or a web page can't turn into a real call, and arguments that contain the tag text can't cut a call short. A block that isn't valid JSON comes back to the model as a failed tool call, so it can try again.
+The call tag carries a random part that changes every run, such as `<tool_call_9f3k2a1b>`. Accidental `<tool_call>` echoes copied from a file or web page won't match it, and arguments containing `</tool_call>` can't cut a call short. (Because the model sees the active tag in its system prompt, this prevents accidental literal matches and delimiter collisions rather than adversarial prompt injection.) A block that isn't valid JSON comes back to the model as a failed tool call, so it can try again.
 
 **Limits:**
 - Text only: no images.
@@ -158,7 +158,7 @@ On by default when bubblewrap is installed. The model's shell commands run in a 
 
 It doesn't get your SSH or GPG agent, session bus, Docker socket, or environment variables with secret-looking names. It has **no network by default**: with network on, the jail shares this machine's loopback, so local services would be reachable from the model's shell. Those include the unlinkable proxy, a browser's debugging port, and dev servers. `/sandbox net on` allows it anyway.
 
-The file tools (`read`, `write`, `edit`, `ls`, `grep`, `find`) are fenced to the project and `/tmp`, following symlinks. Your own `!` commands are not sandboxed.
+The file tools (`read`, `write`, `edit`, `ls`, `grep`, `find`) are fenced to the project, following symlinks. Your own `!` commands are not sandboxed.
 
 If the project is your home directory, or holds it, the model's shell and file tools are refused: there's nothing to fence it from. The package caches are writable from the jail, so jailed code could plant something a later unjailed build picks up from the cache.
 
@@ -201,7 +201,7 @@ The unlinkable proxy then turns that balance into its own session vouchers. The 
 
 `/tor`, `/sandbox` and `/privacy share-context` change the current session only, so one chat can't flip every agent that shares the config. Add `default` (`/tor on default`) to also save it in `obscurify-code/settings.json` in pi's agent directory, for new sessions. Environment variables override the saved settings for one run.
 
-Each session's privacy state is also written to `obscurify-code/status/<session id>.json`, for front ends that can't show pi's footer. pi-acp is one of those, and the Agents app reads the file through its relay.
+Each session's privacy state is also written to `obscurify-code/status/<session id>.json`, for front ends that can't show pi's footer (such as `pi-acp` and ACP clients).
 
 ## Tests
 

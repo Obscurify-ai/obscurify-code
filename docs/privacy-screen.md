@@ -6,7 +6,7 @@ obscurify-code puts a privacy screen between your machine and the model. Every r
 
 ## What the model sees
 
-Say your project lives in `/home/tony/clients/acme-billing` and has this `.env`:
+Say your project lives in `/home/alex/clients/acme-billing` and has this `.env`:
 
 ```
 STRIPE_KEY=sk_live_51Hx...
@@ -39,7 +39,7 @@ The model still reads files, runs commands and writes code as usual. What it doe
 
 The model's tool calls use the stand-ins. Before a call runs, the screen puts the real values back:
 
-- `edit /obscured/project/config.js` edits `/home/tony/clients/acme-billing/config.js`.
+- `edit /obscured/project/config.js` edits `/home/alex/clients/acme-billing/config.js`.
 - An edit that writes `OBSC_SECRET_3f9a1c07d2be` into a file writes your real key.
 - `curl -H "Authorization: Bearer OBSC_SECRET_…"` runs with the real token.
 

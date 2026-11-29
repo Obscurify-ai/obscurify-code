@@ -18,7 +18,9 @@ import { isLoopback, viaOnion } from "./tor.mjs";
 
 const STRIP = /^(x-stainless-|x-title$|http-referer$)/i;
 export const USER_AGENT = "obscurify-code";
+export const ALREADY_SEALED = Symbol("obscurify.sealed");
 const PHONE_HOME = /^https:\/\/pi\.dev\/api\/(report-install|latest-version)\b/;
+const MODEL_ENDPOINT = /\/(chat\/completions|messages|responses)\b|:(stream)?generateContent\b/;
 
 /**
  * Set by the extension:
@@ -45,21 +47,34 @@ export function installEdge() {
 		for (const k of [...headers.keys()]) if (STRIP.test(k)) headers.delete(k);
 		headers.set("user-agent", USER_AGENT);
 		const method = (init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+		const sealed = Boolean(init?.[ALREADY_SEALED]);
 		let body = init.body;
-		if (body instanceof Uint8Array || body instanceof ArrayBuffer) body = new TextDecoder().decode(body);
+		let clonedFromRequest = false;
+		if (body === undefined && input instanceof Request && input.body !== null && method !== "GET" && method !== "HEAD") {
+			body = new Uint8Array(await input.clone().arrayBuffer());
+			clonedFromRequest = true;
+		}
+		const textBody = typeof body === "string" ? body : body instanceof Uint8Array || body instanceof ArrayBuffer ? new TextDecoder().decode(body) : undefined;
 		let parsed;
-		if (typeof body === "string" && body.length > 1 && (body[0] === "{" || body[0] === "[")) {
-			try {
-				parsed = JSON.parse(body);
-			} catch {}
+		if (textBody !== undefined) {
+			const trimmed = textBody.trimStart();
+			if (trimmed.length > 1 && (trimmed[0] === "{" || trimmed[0] === "[")) {
+				try {
+					parsed = JSON.parse(trimmed);
+				} catch {}
+			}
 		}
 		const route = edge.routes.find((r) => (r.match ? r.match(url) : url.startsWith(r.prefix)));
-		if (isModelRequest(parsed) || (edge.required && body && typeof body !== "string" && /\/(chat\/completions|messages|responses)\b/.test(url))) {
-			// Fail closed: with the firewall on, no model request leaves without it.
-			if (edge.required && !edge.redact) {
+		const looksLikeModelCall = isModelRequest(parsed) || (MODEL_ENDPOINT.test(url) && body != null);
+		if (looksLikeModelCall) {
+			if (edge.required && !sealed && !parsed) {
+				throw new Error("obscurify-code: couldn't parse this model request to screen it, so it was not sent.");
+			}
+			// Fail closed: with the privacy screen on, no model request leaves without it.
+			if (edge.required && !sealed && !edge.redact) {
 				throw new Error("obscurify-code: the privacy screen isn't ready (see the error above), so this request was not sent. OBSCURIFY_CODE_PRIVACY_SCREEN=0 sends without it.");
 			}
-			if (edge.redact && parsed) {
+			if (!sealed && edge.redact && parsed) {
 				const redacted = edge.redact(parsed);
 				const out = JSON.stringify(redacted);
 				if (out !== JSON.stringify(parsed)) {
@@ -75,8 +90,13 @@ export function installEdge() {
 				} catch {}
 			}
 		}
-		if (route) return route.handle(url, { ...init, method, headers, body }, { parsed });
-		const opts = { ...init, headers, body };
+		if (route) {
+			const routeInit = { ...init, method, headers, body: typeof body === "string" ? body : textBody ?? body };
+			delete routeInit[ALREADY_SEALED];
+			return route.handle(url, routeInit, { parsed });
+		}
+		const opts = { ...init, method, headers };
+		delete opts[ALREADY_SEALED];
 		if (edge.tor && !isLoopback(url)) {
 			if (!edge.tor.dispatcher) throw new Error("obscurify-code: Tor is on but its proxy isn't set up, so nothing was sent. /tor off sends directly.");
 			url = viaOnion(url);
@@ -84,8 +104,21 @@ export function installEdge() {
 		} else if (edge.tor?.rewrite) {
 			url = edge.tor.rewrite(url); // the unlinkable proxy: its Tor instance
 		}
-		if (input instanceof Request && url !== input.url) input = new Request(url, input);
-		const res = await real(input instanceof Request ? input : url, opts);
+		let target = url;
+		if (input instanceof Request && url === input.url && !clonedFromRequest && !opts.dispatcher && body === init.body) {
+			target = input;
+		} else {
+			if (body !== undefined) opts.body = body;
+			if (input instanceof Request) {
+				opts.redirect ??= input.redirect;
+				if (opts.signal === undefined && input.signal) opts.signal = input.signal;
+				if (opts.credentials === undefined && input.credentials) opts.credentials = input.credentials;
+				if (opts.mode === undefined && input.mode) opts.mode = input.mode;
+				if (opts.referrer === undefined && input.referrer) opts.referrer = input.referrer;
+				if (opts.referrerPolicy === undefined && input.referrerPolicy) opts.referrerPolicy = input.referrerPolicy;
+			}
+		}
+		const res = await real(target, opts);
 		try {
 			edge.onResponse?.({ url, status: res.status, headers: res.headers });
 		} catch {}

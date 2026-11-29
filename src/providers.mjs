@@ -15,6 +15,30 @@ export const TOR_PROXY_URL = `http://127.0.0.1:${TOR_PROXY_PORT}`;
 export const ORIGIN = new URL(BASE_URL).origin;
 export const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash";
 
+const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const normPort = (u) => u.port || (u.protocol === "https:" ? "443" : u.protocol === "http:" ? "80" : "");
+
+export function sameOrigin(url, originUrl) {
+	try {
+		return new URL(String(url)).origin === new URL(String(originUrl)).origin;
+	} catch {
+		return false;
+	}
+}
+
+export function sameProxyOrigin(url, proxyUrl) {
+	try {
+		const a = new URL(String(url));
+		const b = new URL(String(proxyUrl));
+		if (a.protocol !== b.protocol || normPort(a) !== normPort(b)) return false;
+		const ha = a.hostname.toLowerCase();
+		const hb = b.hostname.toLowerCase();
+		return ha === hb || (LOCAL_HOSTS.has(ha) && LOCAL_HOSTS.has(hb));
+	} catch {
+		return false;
+	}
+}
+
 // Request fields checked against the live API: `reasoning_effort` and `max_tokens`, no `store`
 // field, no developer role.
 const COMPAT = {
@@ -50,20 +74,25 @@ export const catalogue = new Map(Object.entries(KNOWN).map(([id, k]) => [id, { c
  * Loads the live catalogue (ZDR, TEE) for the footer. Needed even when models.json defines the
  * provider and pi never asks us for models.
  */
-export const loadCatalogue = (signal) => fetchCatalogue(signal);
+export const loadCatalogue = (signal, baseUrl = BASE_URL) => fetchCatalogue(signal, baseUrl);
 
-let live; // one /v1/models fetch shared by every provider
-async function fetchCatalogue(signal) {
-	live ??= fetch(`${BASE_URL}/models`, { signal }).then(async (r) => {
-		if (!r.ok) throw new Error(`${BASE_URL}/models returned HTTP ${r.status}`);
-		const { data } = await r.json();
-		for (const m of data) catalogue.set(m.id, { categories: m.categories ?? [], e2ee: !!m.e2ee });
-		return data.filter((m) => m.available !== false);
-	});
+const liveByBase = new Map(); // normalized baseUrl -> promise shared across callers
+async function fetchCatalogue(signal, baseUrl = BASE_URL) {
+	const base = String(baseUrl).replace(/\/+$/, "");
+	let p = liveByBase.get(base);
+	if (!p) {
+		p = fetch(`${base}/models`, { signal }).then(async (r) => {
+			if (!r.ok) throw new Error(`${base}/models returned HTTP ${r.status}`);
+			const { data } = await r.json();
+			for (const m of data) catalogue.set(m.id, { categories: m.categories ?? [], e2ee: !!m.e2ee });
+			return data.filter((m) => m.available !== false);
+		});
+		liveByBase.set(base, p);
+	}
 	try {
-		return await live;
+		return await p;
 	} catch (e) {
-		live = undefined;
+		liveByBase.delete(base);
 		throw e;
 	}
 }
@@ -87,8 +116,8 @@ const encryptedModel = (m) => ({
 	thinkingLevelMap: undefined,
 });
 // A coding agent needs tool calls for read, edit, write and bash; encrypted ones get tools as text.
-const fetchModels = async (signal) => {
-	const all = await fetchCatalogue(signal);
+const fetchModels = async (signal, baseUrl = BASE_URL) => {
+	const all = await fetchCatalogue(signal, baseUrl);
 	return [...all.filter((m) => m.tools).map(fromApi), ...all.filter((m) => m.e2ee).map(encryptedModel)];
 };
 
@@ -125,7 +154,7 @@ export function registerProviders(pi, agentDir) {
 		api: "openai-completions",
 		apiKey: "$OBSCURIFY_API_KEY",
 		models: [...offline, encryptedModel(tee)],
-		refreshModels: (context) => fetchModels(context.signal),
+		refreshModels: (context) => fetchModels(context.signal, route === "unlinkable" ? `${PROXY_URL}/v1` : BASE_URL),
 	});
 }
 
@@ -213,9 +242,9 @@ export function privacyLabel(model) {
 	const url = String(model.baseUrl ?? "");
 	const route = url.startsWith(TEE_BASE)
 		? "encrypted (account key)"
-		: url.startsWith(PROXY_URL) || url.startsWith(TOR_PROXY_URL)
+		: sameProxyOrigin(url, PROXY_URL) || sameProxyOrigin(url, TOR_PROXY_URL)
 			? "unlinkable"
-			: url.startsWith(BASE_URL) || url.startsWith(ORIGIN)
+			: sameOrigin(url, ORIGIN) || sameOrigin(url, ONION_ORIGIN)
 				? "account key"
 				: `${model.provider} (not Obscurify)`;
 	const info = catalogue.get(unencrypted(model.id));

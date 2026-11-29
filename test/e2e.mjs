@@ -187,10 +187,13 @@ try {
 	const docker = readFileSync(join(project, "Dockerfile"), "utf8");
 	check(docker === "FROM node:22\nWORKDIR /workspace\nUSER app\nCOPY . .\n", "a literal /workspace in the repo stays /workspace on the way back");
 
-	// Session 2: resume and use the placeholder from session 1's history.
+	// Session 2: resume and use placeholders from session 1's history (both .env and dynamic secrets).
 	const s2 = await run(["-c"], [{ type: "prompt", message: "STEP2 check config.js" }], t2);
 	const grep = JSON.stringify(s2.events.filter((e) => e.type === "tool_execution_end").map((e) => e.result));
-	check(/1\\n1\\n/.test(grep), `after resume, the old placeholder still maps to the real secret (${grep.slice(0, 120)})`);
+	check(/1\\n1\\n1\\n/.test(grep), `after resume, both .env and dynamic secrets still map to the real values (${grep.slice(0, 120)})`);
+	const statusDir = join(agentDir, "obscurify-code", "status");
+	const leftoverStatus = existsSync(statusDir) ? readdirSync(statusDir).filter((f) => f.endsWith(".json")) : [];
+	check(leftoverStatus.length === 0, `status files are cleaned up on exit (${leftoverStatus.join(", ") || "none left"})`);
 
 	// What the model received.
 	const reqs = readFileSync(record, "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -202,7 +205,7 @@ try {
 		root,
 		home: homedir(),
 		user: userInfo().username,
-		// A host name that is also a command or a skill (this machine's "omarchy") is left alone on
+		// A host name that is also a command or a skill (e.g. a machine named after a tool or distro) is left alone on
 		// purpose: swapping it would rename the user's own tools in every prompt.
 		...(hostIsAWord(hostname().split(".")[0]) ? {} : { host: hostname().split(".")[0] }),
 		apiKeyInBody: env.OBSCURIFY_API_KEY,
@@ -302,8 +305,11 @@ try {
 	check(!existsSync(join(homedir(), "oc-e2e-outside.txt")), "in the sandbox, a write to home doesn't reach the real home");
 	check(ends4[1]?.isError && /outside this project/.test(out4(ends4[1])), `read of ~/.bashrc is fenced (${out4(ends4[1]).slice(0, 120)})`);
 	check(ends4[2]?.isError && !existsSync(join(homedir(), "oc-e2e-escape.txt")), "write into home is fenced and nothing was written");
+	check(ends4[3]?.isError && /outside this project/.test(out4(ends4[3])), `read with @ prefix is fenced (${out4(ends4[3]).slice(0, 120)})`);
+	check(ends4[4]?.isError && /outside this project/.test(out4(ends4[4])), `read with file:// URI is fenced (${out4(ends4[4]).slice(0, 120)})`);
+	check(ends4[6]?.isError && !existsSync(join(homedir(), "oc-e2e-symlink-escape.txt")), "write through a dangling symlink into home is fenced and nothing was written");
 	const sleepStart = s4.events.find((e) => e.abortSentAt);
-	const sleepEnd = ends4.find((e) => JSON.stringify(e).includes("sleep 31") || e.toolName === "bash" && e !== ends4[0]);
+	const sleepEnd = ends4.findLast((e) => e.toolName === "bash");
 	check(!!sleepStart && !!sleepEnd && !JSON.stringify(sleepEnd.result ?? "").includes("SLEPT"), "aborting a long jailed command stops it");
 	const leftover = (() => {
 		try {

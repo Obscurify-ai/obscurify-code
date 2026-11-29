@@ -2,7 +2,7 @@
   "name": "@obscurify/code",
   "version": "0.1.0",
   "private": true,
-  "description": "A private coding agent as a pi package: Obscurify models, unlinkable sessions, encrypted (TEE) mode with tools, a repo firewall, Tor, a sandbox and private funding. Or run it as its own CLI.",
+  "description": "A private coding agent as a pi package: Obscurify models, unlinkable sessions, encrypted (TEE) mode with tools, a privacy screen, Tor, a sandbox and private funding. Or run it as its own CLI.",
   "type": "module",
   "license": "GPL-3.0-or-later",
   "author": "Obscurify.ai <contact@obscurify.ai>",
@@ -11,6 +11,7 @@
   },
   "files": [
     "bin",
+    "docs",
     "src",
     "vendor",
     "README.md",

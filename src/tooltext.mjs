@@ -9,14 +9,17 @@
 
 import { randomBytes } from "node:crypto";
 
-// The tags carry a random part, new for each run, that no file or web page can know: a block
-// quoted from a repo file (or a tool result) can't become a real call, and arguments that
-// happen to contain "</tool_call>" (this very file, say) can't cut a call short. The whole
-// history is written with the current tag on every request, so a resumed session stays
+// The tags carry a random part, new for each run, that a quoted repo file or tool result
+// cannot predict: accidental echoes of "<tool_call>" from files can't become real calls, and
+// arguments containing "</tool_call>" (this very file, say) can't cut a call short. Since the
+// model itself sees the active tag in its system prompt, the random suffix does not block
+// prompt injection; it prevents accidental literal matches and delimiter breakout.
+// The whole history is written with the current tag on every request, so a resumed session stays
 // consistent; the tag changing between runs costs one prompt-cache miss.
 export const TAG = `tool_call_${randomBytes(4).toString("hex")}`;
 const OPEN = `<${TAG}>`;
 const CLOSE = `</${TAG}>`;
+const UNTAGGED_CALL = /<(?:tool_call|function_call)\b[^>]*>\s*\{[\s\S]*?\}\s*<\/(?:tool_call|function_call)>|<\|tool_call(?:_start)?\|>/i;
 
 const textOf = (content) => {
 	if (content == null) return "";
@@ -108,8 +111,7 @@ export function toTextMessages(body) {
  * safe to show now; `end()` returns what's left and the calls found.
  */
 export class ToolTextParser {
-	constructor(knownTools = []) {
-		this.known = new Set(knownTools);
+	constructor() {
 		this.buf = "";
 		this.all = "";
 		this.calls = [];
@@ -155,9 +157,10 @@ export class ToolTextParser {
 		if (this.inCall) this.calls.push(this.parse(this.buf)); // a reply cut off inside a block
 		else if (!this.sawCall) rest = this.buf;
 		this.buf = "";
-		// A model that falls back on its own native tool-call format (or quotes one) gets told the
-		// right tag and can try again; an untagged block never runs.
-		if (!this.calls.length && /<tool_call\b|<function_call\b|<\|tool_call/i.test(this.all)) {
+		// A model that falls back on its own native tool-call format gets told the right tag and
+		// can try again; plain prose mentioning "<tool_call>" is ignored, and an untagged call
+		// never runs.
+		if (!this.calls.length && UNTAGGED_CALL.test(this.all)) {
 			this.calls.push({ name: "invalid_tool_call", arguments: { error: `Nothing ran: tool calls must be written as ${OPEN}{"name": ..., "arguments": {...}}${CLOSE}, with exactly that tag and JSON inside. Write the call again in that form.` } });
 		}
 		return { text: rest, calls: this.calls };

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
-# Local end-to-end test (no network, no money). Needs strace.
+# Local unit + end-to-end tests (no network, no money). Needs strace.
 set -euo pipefail
-exec node "$(dirname "$0")/e2e.mjs"
+dir="$(dirname "$0")"
+node "$dir/unit.mjs"
+exec node "$dir/e2e.mjs"
