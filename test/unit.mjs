@@ -179,6 +179,12 @@ test("ToolTextParser ignores prose <tool_call> mentions and rejects untagged cal
 	assert.equal(end2.calls.length, 1);
 	assert.equal(end2.calls[0].name, "invalid_tool_call");
 
+	const p2xml = new ToolTextParser();
+	p2xml.push("<tool_call>read<arg_key>path</arg_key><arg_value>a</arg_value></tool_call>");
+	const end2xml = p2xml.end();
+	assert.equal(end2xml.calls.length, 1);
+	assert.equal(end2xml.calls[0].name, "invalid_tool_call");
+
 	const p3 = new ToolTextParser();
 	p3.push(`<${TAG}>{"name":"read","arguments":{"path":"a"}}</${TAG}>`);
 	const end3 = p3.end();

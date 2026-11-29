@@ -19,7 +19,7 @@ import { randomBytes } from "node:crypto";
 export const TAG = `tool_call_${randomBytes(4).toString("hex")}`;
 const OPEN = `<${TAG}>`;
 const CLOSE = `</${TAG}>`;
-const UNTAGGED_CALL = /<(?:tool_call|function_call)\b[^>]*>\s*\{[\s\S]*?\}\s*<\/(?:tool_call|function_call)>|<\|tool_call(?:_start)?\|>/i;
+const UNTAGGED_CALL = /<(?:tool_call|function_call)\b[^>]*>[\s\S]+?<\/(?:tool_call|function_call)>|<\|tool_call(?:_start)?\|>/i;
 
 const textOf = (content) => {
 	if (content == null) return "";
