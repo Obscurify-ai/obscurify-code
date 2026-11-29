@@ -22,6 +22,7 @@ import { BASE_URL, catalogue, ensureProxy, loadCatalogue, ORIGIN, PROXY_URL, pri
 import { fence, inside, jail, jailEnv, resolveReal, sandboxAvailable } from "./sandbox.mjs";
 import { agentDir, load, ownDir, save } from "./settings.mjs";
 import { createTeeRoute, plaintextTest, TEE_BASE } from "./tee.mjs";
+import { SEALED_TOOLS, sealedToolsFromEnv } from "./sealed-tools.mjs";
 import { ONION_ORIGIN, torCheck, torDispatcher, torListening } from "./tor.mjs";
 
 const WIRE_KEEP = 20;
@@ -330,6 +331,7 @@ export default function obscurify(pi) {
 		const bits = [privacyLabel(ctx.model)];
 		if (isTee && teeLine()) bits.push(teeLine());
 		bits.push(shield, sandboxState());
+		if (sealed?.line()) bits.push(sealed.line());
 		if (S.tor) bits.push("Tor");
 		if (lowBalanceUsd !== null) bits.push(`LOW BALANCE ($${lowBalanceUsd.toFixed(2)} — /fund)`);
 		const line = bits.join(" · ");
@@ -504,7 +506,8 @@ export default function obscurify(pi) {
 	// The way back, then the fence: placeholders and stand-in paths in tool calls become real,
 	// and with the sandbox on, file tools may only touch the project.
 	pi.on("tool_call", (event, ctx) => {
-		if (S.firewall) firewall(ctx).rehydrateInput(event.input);
+		// Web tools send their input to the internet: it keeps the screen's placeholders.
+		if (S.firewall && !SEALED_TOOLS.has(event.toolName)) firewall(ctx).rehydrateInput(event.input);
 		if (S.sandbox && sandboxAvailable()) {
 			const realCwd = resolveReal(ctx.cwd);
 			const realHome = resolveReal(homedir());
@@ -563,6 +566,7 @@ export default function obscurify(pi) {
 		const network = S.sandboxNetwork && !S.tor; // the model's shell doesn't go through Tor
 		return { command: jail(c.command, { cwd: c.cwd, network, cacheDir: join(ownDir(), "sandbox-cache") }), cwd: c.cwd, env: jailEnv(c.env) };
 	};
+	const sealed = sealedToolsFromEnv(pi, { origin: ORIGIN, proxyUrl: PROXY_URL, secrets: (ctx) => (S.firewall ? firewall(ctx).known : []), screen: (t, ctx) => (S.firewall ? firewall(ctx).redact(t) : t), auditFile: join(ownDir(), "tee-audit.jsonl"), onChange: () => uiCtx && status(uiCtx) });
 	const bash = createBashToolDefinition(process.cwd(), { spawnHook });
 	pi.registerTool({ ...bash, execute: (id, params, signal, onUpdate, ctx) => createBashToolDefinition(ctx.cwd, { spawnHook }).execute(id, params, signal, onUpdate, ctx) });
 
