@@ -18,7 +18,7 @@ import { createBashToolDefinition, getPackageDir } from "@earendil-works/pi-codi
 import { edge, installEdge } from "./edge.mjs";
 import { Firewall, knownSecrets } from "./firewall.mjs";
 import { createFunding, METHODS } from "./fund.mjs";
-import { catalogue, ensureProxy, loadCatalogue, ORIGIN, PROXY_URL, privacyLabel, registerProviders, sameOrigin, sameProxyOrigin, TOR_PROXY_URL } from "./providers.mjs";
+import { BASE_URL, catalogue, ensureProxy, loadCatalogue, ORIGIN, PROXY_URL, privacyLabel, registerProviders, sameOrigin, sameProxyOrigin, TOR_PROXY_URL } from "./providers.mjs";
 import { fence, inside, jail, jailEnv, resolveReal, sandboxAvailable } from "./sandbox.mjs";
 import { agentDir, load, ownDir, save } from "./settings.mjs";
 import { createTeeRoute, plaintextTest, TEE_BASE } from "./tee.mjs";
@@ -278,6 +278,7 @@ export default function obscurify(pi) {
 	let fw;
 	let fwSession;
 	let statusFile;
+	let shutdownDone = false;
 	const wire = [];
 
 	const removeStatusFile = () => {
@@ -320,6 +321,7 @@ export default function obscurify(pi) {
 	// The footer line, and the same state as a file per session for front ends that can't show a
 	// footer (ACP clients and UIs can read it: pi-acp drops extension status lines).
 	const status = (ctx) => {
+		if (shutdownDone) return;
 		latestCtx = ctx;
 		uiCtx = ctx.hasUI ? ctx : uiCtx;
 		const hidden = fw ? [...fw.hidden.values()].reduce((a, b) => a + b, 0) : 0;
@@ -395,6 +397,7 @@ export default function obscurify(pi) {
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
+		shutdownDone = false;
 		latestCtx = ctx;
 		uiCtx = ctx.hasUI ? ctx : uiCtx;
 		if (pi.getFlag("tor") && !S.tor) {
@@ -430,6 +433,7 @@ export default function obscurify(pi) {
 	});
 
 	pi.on("session_shutdown", async () => {
+		shutdownDone = true;
 		funding.stop();
 		removeStatusFile();
 		await tee.drain(); // receipts for the last replies are still being checked

@@ -350,6 +350,9 @@ try {
 	const dirty = newReqs.filter((r) => leakVals.some((v) => r.raw.includes(v)));
 	check(dirty.length === 0, `Tor, sandbox and tee requests leak no canary (${newReqs.length} checked)`);
 
+	const extErrs = [s1, s2, sTor, s4, s5].flatMap((s) => s.events.filter((e) => e.type === "extension_error"));
+	check(extErrs.length === 0, `no extension_error events across all runs${extErrs.length ? `: ${JSON.stringify(extErrs).slice(0, 200)}` : ""}`);
+
 	// Fail closed: break the firewall (its key file can't be read) and start a new session.
 	const keyFile = join(agentDir, "obscurify-code", "firewall.key");
 	renameSync(keyFile, `${keyFile}.bak`);

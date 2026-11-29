@@ -345,7 +345,7 @@ test("TEE route: approved_release fail-closed, pending decrements before onRepor
 });
 
 // ---- 4. Edge Request body handling & Proxy origin matching ----
-const { sameOrigin, sameProxyOrigin } = await import("../src/providers.mjs");
+const { BASE_URL, sameOrigin, sameProxyOrigin } = await import("../src/providers.mjs");
 const { load: loadSettings } = await import("../src/settings.mjs");
 
 test("edge intercepts Request(url, { body }), leading-whitespace JSON, and unparseable model calls", async () => {
@@ -549,7 +549,7 @@ test("extension skips obscurify.ai/models for third-party providers, preserves l
 			sessionManager: { getSessionId: () => "unit-sess-2" },
 		};
 		calls.length = 0;
-		for (const h of handlers.get("model_select") ?? []) await h({}, ctxUnlink);
+		for (const h of handlers.get("session_start") ?? []) await h({}, ctxUnlink);
 		await new Promise((r) => setTimeout(r, 30));
 		assert.ok(calls.some((u) => u.startsWith("http://127.0.0.1:8899/v1/models") || u.startsWith("http://localhost:8899/v1/models")));
 		assert.ok(!calls.some((u) => u.includes("obscurify.ai/v1/models")));
@@ -559,8 +559,30 @@ test("extension skips obscurify.ai/models for third-party providers, preserves l
 
 		await commands.get("tor").handler("on", ctxUnlink);
 		assert.equal(edge.tor.rewrite("http://localhost:8899/v1/chat/completions"), "http://127.0.0.1:18898/v1/chat/completions");
-		for (const h of handlers.get("session_shutdown") ?? []) await h({}, ctxUnlink);
-		assert.ok(!existsSync(join(dir, "obscurify-code", "status", "unit-sess-2.json")));
+
+		// Direct and encrypted Obscurify models load catalogue from BASE_URL without throwing
+		// ReferenceError, and tee.line in the status file is null before attestation.
+		await commands.get("tor").handler("off", ctxUnlink);
+		calls.length = 0;
+		const ctxDirect = {
+			...ctx,
+			model: { provider: "obscurify", id: "deepseek/deepseek-v4.1-flash", baseUrl: BASE_URL },
+			sessionManager: { getSessionId: () => "unit-sess-3" },
+		};
+		for (const h of handlers.get("model_select") ?? []) await h({}, ctxDirect);
+		await new Promise((r) => setTimeout(r, 30));
+		assert.ok(calls.some((u) => u === `${BASE_URL}/models`));
+
+		const ctxTee = {
+			...ctx,
+			model: { provider: "obscurify", id: "glm-5.3-flash:encrypted", baseUrl: TEE_BASE },
+			sessionManager: { getSessionId: () => "unit-sess-4" },
+		};
+		for (const h of handlers.get("model_select") ?? []) await h({}, ctxTee);
+		const teeSt = JSON.parse(readFileSync(join(dir, "obscurify-code", "status", "unit-sess-4.json"), "utf8"));
+		assert.equal(teeSt.tee?.line, null);
+		for (const h of handlers.get("session_shutdown") ?? []) await h({}, ctxTee);
+		assert.ok(!existsSync(join(dir, "obscurify-code", "status", "unit-sess-4.json")));
 	} finally {
 		edge.tor = undefined;
 		edge.redact = undefined;
