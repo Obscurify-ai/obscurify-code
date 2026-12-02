@@ -28,29 +28,45 @@ const SERVICE = "obscurify-sealed-tools";
 /** The tools this module adds. pi's privacy screen must not put real values back into their input. */
 export const SEALED_TOOLS = new Set(["web_search", "fetch_url"]);
 const REATTEST_MS = 10 * 60_000;
+const PAD_BUCKETS = [4096, 16384, 65536, 262144];
+
+function padJson(obj) {
+	const raw = JSON.stringify(obj);
+	const len = Buffer.byteLength(raw, "utf8");
+	const bucket = PAD_BUCKETS.find((b) => b >= len + 16);
+	if (!bucket) return raw;
+	return JSON.stringify({ ...obj, _p: "0".repeat(Math.max(0, bucket - len - 10)) });
+}
 
 let wasm;
 const ready = () => (wasm ??= init({ module_or_path: readFileSync(new URL("../vendor/tee-verify/tee_verify_bg.wasm", import.meta.url)) }));
 
-/**
- * @param o.url      the VM's tool runner, e.g. https://<app>-8095.<node>.phala.network
- * @param o.compose  the measured compose hash (hex) this client trusts
- * @param o.pccs     Intel collateral mirror (Obscurify's /tee/pccs)
- * @param o.session  async () => private session secret
- * @param o.secrets  (ctx) => string[] the privacy screen's known secrets
- * @param o.screen   (text, ctx) => text the privacy screen's redaction; throws if the screen is
- *                   on but couldn't start, and then the call is refused
- * @param o.auditFile where each check is written, without content
- */
-export function createSealedTools({ url, compose, pccs, session, secrets, screen, auditFile, onChange }) {
-	const stats = { attested: 0, calls: 0, ok: 0, failed: 0, compose: undefined, tcb: undefined, release: undefined };
+export function createSealedTools({ url, compose, boot, base, pccs, session, secrets, screen, auditFile, onChange }) {
+	const stats = { attested: 0, calls: 0, ok: 0, failed: 0, compose: undefined, boot: undefined, tcb: undefined, release: undefined };
 	let att; // { key, at }
+	let cachedLease; // { secret, ticket, until }
 	const audit = (entry) => {
 		if (!auditFile) return;
 		try {
 			appendFileSync(auditFile, `${JSON.stringify({ at: new Date().toISOString(), kind: "sealed-tools", ...entry })}\n`, { mode: 0o600 });
 		} catch {}
 	};
+
+	async function getLease(secret, signal, force = false) {
+		if (secret.startsWith("tkt2_")) return secret;
+		if (!force && cachedLease && cachedLease.secret === secret && cachedLease.until > Date.now()) return cachedLease.ticket;
+		const apiBase = (typeof base === "function" ? base() : base || "http://127.0.0.1:8253").replace(/\/+$/, "");
+		const r = await fetch(`${apiBase}/web/tools/ticket`, {
+			method: "POST",
+			headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+			body: "{}",
+			signal: signal ?? AbortSignal.timeout(30_000),
+		});
+		const data = await r.json().catch(() => ({}));
+		if (!r.ok || !data.ticket) throw new Error(data.error?.message ?? data.error ?? `could not obtain a tool lease (HTTP ${r.status})`);
+		cachedLease = { secret, ticket: data.ticket, until: Date.now() + Math.max(60, (data.expires_in ?? 3600) - 300) * 1000 };
+		return data.ticket;
+	}
 
 	async function attest(signal) {
 		if (att && Date.now() - att.at < REATTEST_MS) return att;
@@ -59,10 +75,7 @@ export function createSealedTools({ url, compose, pccs, session, secrets, screen
 		const r = await fetch(`${url}/aci/attestation?nonce=${nonce}`, { signal: signal ?? AbortSignal.timeout(90_000) });
 		const text = await r.text();
 		if (!r.ok) throw new Error(`the tool VM's attestation: HTTP ${r.status}`);
-		const report = await verifyAttestation(text, nonce, pccs, undefined);
-		// The release check reads an app contract on Base, which a VM on Phala's own KMS doesn't
-		// have. The pin below is stricter than that allowlist (this exact compose, no other
-		// release), so the release check may fail here, and only here.
+		const report = await verifyAttestation(text, nonce, pccs, undefined, boot || undefined);
 		const failed = report.checks.filter((c) => c.status !== "pass" && c.id !== "approved_release");
 		const keyset = JSON.parse(text)?.attestation?.workload_keyset;
 		const key = keyset?.e2ee_public_keys?.find((k) => k.algo === "secp256k1-aes-256-gcm-hkdf-sha256")?.public_key?.toLowerCase();
@@ -74,13 +87,18 @@ export function createSealedTools({ url, compose, pccs, session, secrets, screen
 			audit({ step: "attestation", ok: false, compose: report.compose_hash, pinned: compose ?? null });
 			throw new Error(`the tool VM runs compose ${report.compose_hash}, not the pinned ${compose ?? "(none set)"}; nothing was sent`);
 		}
+		if (boot && report.boot_digest !== boot.toLowerCase()) {
+			audit({ step: "attestation", ok: false, boot: report.boot_digest, pinnedBoot: boot });
+			throw new Error(`the tool VM runs guest OS ${report.boot_digest}, not the pinned ${boot}; nothing was sent`);
+		}
 		if (keyset?.service !== SERVICE) throw new Error("the attested key isn't the tool runner's; nothing was sent");
 		const status = Object.fromEntries(report.checks.map((c) => [c.id, c.status]));
 		stats.attested++;
 		stats.compose = report.compose_hash;
+		stats.boot = report.boot_digest;
 		stats.tcb = report.tcb_status;
 		stats.release = status.approved_release;
-		audit({ step: "attestation", ok: true, checks: status, tcb: report.tcb_status, compose: report.compose_hash });
+		audit({ step: "attestation", ok: true, checks: status, tcb: report.tcb_status, compose: report.compose_hash, boot: report.boot_digest });
 		att = { key, at: Date.now() };
 		onChange?.();
 		return att;
@@ -113,16 +131,21 @@ export function createSealedTools({ url, compose, pccs, session, secrets, screen
 		const secret = await session();
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const { key } = await attest(signal);
+			const lease = await getLease(secret, signal, attempt > 0);
 			const keys = new E2eeSession();
-			const { body } = keys.encryptRequest(key, JSON.stringify({ messages: [{ role: "user", content: JSON.stringify({ name, arguments: args }) }] }));
+			const { body } = keys.encryptRequest(key, JSON.stringify({ messages: [{ role: "user", content: padJson({ lease, name, arguments: args }) }] }));
 			const r = await fetch(`${url}/v1/tools/call`, {
 				method: "POST",
-				headers: { authorization: `Bearer ${secret}`, "content-type": "application/json", "x-client-pub-key": keys.publicKey(), "x-model-pub-key": key, "x-signing-algo": "ecdsa" },
+				headers: { "content-type": "application/json", "x-client-pub-key": keys.publicKey(), "x-model-pub-key": key, "x-signing-algo": "ecdsa" },
 				body,
 				signal: signal ?? AbortSignal.timeout(120_000),
 			});
 			if (r.status === 409 && attempt === 0) {
-				att = undefined; // the VM restarted with a new key: attest again
+				att = undefined;
+				continue;
+			}
+			if (r.status === 401 && attempt === 0) {
+				cachedLease = undefined;
 				continue;
 			}
 			const reply = await r.json().catch(() => ({}));
@@ -136,11 +159,12 @@ export function createSealedTools({ url, compose, pccs, session, secrets, screen
 			const sealed = reply.choices?.[0]?.message?.content;
 			if (typeof sealed !== "string" || !/^[0-9a-f]{186,}$/.test(sealed)) throw new Error(`${name}: the tool VM's answer wasn't encrypted; ignored`);
 			const result = JSON.parse(JSON.parse(keys.decryptCompletion(JSON.stringify(reply))).choices[0].message.content);
+			const costUsd = result.cost_usd ?? "0";
 			result.ok ? stats.ok++ : stats.failed++;
-			audit({ step: "call", tool: name, ok: !!result.ok, cost_usd: reply.cost_usd, sealed_request_bytes: body.length, sealed_reply_bytes: sealed.length });
+			audit({ step: "call", tool: name, ok: !!result.ok, cost_usd: costUsd, sealed_request_bytes: body.length, sealed_reply_bytes: sealed.length });
 			onChange?.();
 			if (!result.ok) throw new Error(`${name}: ${result.error}`);
-			return { output: result.output, cost: reply.cost_usd, compose: stats.compose };
+			return { output: result.output, cost: costUsd, compose: stats.compose };
 		}
 	}
 
@@ -209,6 +233,8 @@ export function sealedToolsFromEnv(pi, { origin, proxyUrl, secrets, screen, audi
 	const tools = createSealedTools({
 		url,
 		compose: process.env.OBSCURIFY_SEALED_TOOLS_COMPOSE,
+		boot: process.env.OBSCURIFY_SEALED_TOOLS_BOOT,
+		base: origin,
 		pccs: `${typeof origin === "function" ? origin() : origin}/tee/pccs`,
 		secrets,
 		screen,

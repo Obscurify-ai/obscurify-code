@@ -177,6 +177,183 @@ export class E2eeSession {
 if (Symbol.dispose) E2eeSession.prototype[Symbol.dispose] = E2eeSession.prototype.free;
 
 /**
+ * Tool calling as text for encrypted chats (`tooltext`): one per conversation.
+ */
+export class ToolText {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ToolTextFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_tooltext_free(ptr, 0);
+    }
+    /**
+     * A new random tag, or the one saved with a conversation.
+     * @param {string | null} [tag]
+     */
+    constructor(tag) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            var ptr0 = isLikeNone(tag) ? 0 : passStringToWasm0(tag, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            var len0 = WASM_VECTOR_LEN;
+            wasm.tooltext_new(retptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeFromExternrefTable0(r1);
+            }
+            this.__wbg_ptr = r0;
+            ToolTextFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * A parser for one reply.
+     * @returns {ToolTextParser}
+     */
+    parser() {
+        const ret = wasm.tooltext_parser(this.__wbg_ptr);
+        return ToolTextParser.__wrap(ret);
+    }
+    /**
+     * @returns {string}
+     */
+    get tag() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.tooltext_tag(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            deferred1_0 = r0;
+            deferred1_1 = r1;
+            return getStringFromWasm0(r0, r1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * An OpenAI chat request (JSON) -> its messages as `[{role, content}]` JSON, tools in the text.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    toTextMessages(request_json) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.tooltext_toTextMessages(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr2 = r0;
+            var len2 = r1;
+            if (r3) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(r2);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export3(deferred3_0, deferred3_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) ToolText.prototype[Symbol.dispose] = ToolText.prototype.free;
+
+export class ToolTextParser {
+    static __wrap(ptr) {
+        const obj = Object.create(ToolTextParser.prototype);
+        obj.__wbg_ptr = ptr;
+        ToolTextParserFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ToolTextParserFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_tooltextparser_free(ptr, 0);
+    }
+    /**
+     * The answer has ended: `{"text", "calls": [{"name", "arguments"}]}` as JSON.
+     * @returns {string}
+     */
+    finish() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.tooltextparser_finish(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr1 = r0;
+            var len1 = r1;
+            if (r3) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(r2);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export3(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Feed the next piece of the answer; returns the text safe to show now.
+     * @param {string} text
+     * @returns {string}
+     */
+    push(text) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passStringToWasm0(text, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.tooltextparser_push(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr2 = r0;
+            var len2 = r1;
+            if (r3) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(r2);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export3(deferred3_0, deferred3_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) ToolTextParser.prototype[Symbol.dispose] = ToolTextParser.prototype.free;
+
+/**
  * A fresh 64-hex-character nonce for the attestation request.
  * @returns {string}
  */
@@ -226,10 +403,11 @@ export function stripKeepalives(body) {
  * @param {string} nonce
  * @param {string | null} [pccs_url]
  * @param {string | null} [base_rpc_url]
+ * @param {string | null} [expected_boot]
  * @returns {Promise<any>}
  */
-export function verifyAttestation(attestation_json, nonce, pccs_url, base_rpc_url) {
-    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+export function verifyAttestation(attestation_json, nonce, pccs_url, base_rpc_url, expected_boot) {
+    let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
     try {
         ptr0 = passStringToWasm0(attestation_json, wasm.__wbindgen_export, wasm.__wbindgen_export2);
         len0 = WASM_VECTOR_LEN;
@@ -239,14 +417,17 @@ export function verifyAttestation(attestation_json, nonce, pccs_url, base_rpc_ur
         len2 = WASM_VECTOR_LEN;
         ptr3 = isLikeNone(base_rpc_url) ? 0 : passStringToWasm0(base_rpc_url, wasm.__wbindgen_export, wasm.__wbindgen_export2);
         len3 = WASM_VECTOR_LEN;
+        ptr4 = isLikeNone(expected_boot) ? 0 : passStringToWasm0(expected_boot, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        len4 = WASM_VECTOR_LEN;
     } catch (e) {
+        if (ptr4) { wasm.__wbindgen_export3(ptr4, len4 * 1, 1); }
         if (ptr3) { wasm.__wbindgen_export3(ptr3, len3 * 1, 1); }
         if (ptr2) { wasm.__wbindgen_export3(ptr2, len2 * 1, 1); }
         if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
         if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
         throw e;
     }
-    const ret = wasm.verifyAttestation(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+    const ret = wasm.verifyAttestation(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
     return ret;
 }
 
@@ -454,7 +635,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_1919(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_2059(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -606,12 +787,12 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 220, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_1917);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_2057);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 88, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_800);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_938);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0) {
@@ -649,18 +830,18 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_800(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_800(arg0, arg1);
+function __wasm_bindgen_func_elem_938(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_938(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_1919(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_1919(arg0, arg1, arg2, arg3);
+function __wasm_bindgen_func_elem_2059(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_2059(arg0, arg1, arg2, arg3);
 }
 
-function __wasm_bindgen_func_elem_1917(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_2057(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        wasm.__wasm_bindgen_func_elem_1917(retptr, arg0, arg1, arg2);
+        wasm.__wasm_bindgen_func_elem_2057(retptr, arg0, arg1, arg2);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {
@@ -682,6 +863,12 @@ const __wbindgen_enum_RequestMode = ["same-origin", "no-cors", "cors", "navigate
 const E2eeSessionFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_e2eesession_free(ptr, 1));
+const ToolTextFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_tooltext_free(ptr, 1));
+const ToolTextParserFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_tooltextparser_free(ptr, 1));
 
 function addToExternrefTable0(obj) {
     const idx = wasm.__wbindgen_export5();

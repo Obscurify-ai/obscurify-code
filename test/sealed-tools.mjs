@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSealedTools } from "../src/sealed-tools.mjs";
 
-const { RUNNER, COMPOSE, SESSION, SIMULATOR } = process.env;
+const { RUNNER, COMPOSE, BOOT, BASE, SESSION, SIMULATOR } = process.env;
 const PCCS = process.env.PCCS ?? "https://pccs.phala.network/sgx/certification/v4";
 const dir = mkdtempSync(join(tmpdir(), "sealed-tools-"));
 let failures = 0;
@@ -20,7 +20,7 @@ const ok = (cond, what, detail = "") => {
 	console.log(`${cond ? "ok  " : "FAIL"} ${what}${detail ? ` (${detail})` : ""}`);
 	if (!cond) failures++;
 };
-const tools = (compose, extra = {}) => createSealedTools({ url: RUNNER, compose, pccs: PCCS, session: async () => SESSION, secrets: () => ["s3cr3t-value-for-the-test"], auditFile: join(dir, "audit.jsonl"), ...extra });
+const tools = (compose, extra = {}) => createSealedTools({ url: RUNNER, compose, boot: BOOT, base: BASE ?? "http://127.0.0.1:8253", pccs: PCCS, session: async () => SESSION, secrets: () => ["s3cr3t-value-for-the-test"], auditFile: join(dir, "audit.jsonl"), ...extra });
 const audit = () => readFileSync(join(dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
 // A secret in the arguments: refused before anything leaves this machine.
