@@ -183,6 +183,10 @@ export async function ensureProxy(apiKey, { tor, socks, walletDir } = {}) {
 		// Pin the onion to the keyset the direct proxy already trusts (read locally, no network).
 		const known = await fetch(`${PROXY_URL}/_unlinkable/status`, { signal: AbortSignal.timeout(1500) }).then((r) => (r.ok ? r.json() : undefined), () => undefined);
 		if (/^ks1-[0-9a-f]+$/.test(known?.keyset ?? "")) args.push("--pin", known.keyset);
+	} else {
+		const u = new URL(PROXY_URL);
+		args.push("--listen", `${u.hostname}:${normPort(u)}`, "--server", ORIGIN);
+		if (process.env.UNLINKABLE_WALLET) args.push("--wallet", process.env.UNLINKABLE_WALLET);
 	}
 	const ok = await new Promise((resolve) => {
 		const child = spawn(bin, args, { detached: true, stdio: "ignore", env });

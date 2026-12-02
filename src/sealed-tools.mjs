@@ -26,7 +26,7 @@ import init, { E2eeSession, newNonce, verifyAttestation } from "../vendor/tee-ve
 
 const SERVICE = "obscurify-sealed-tools";
 /** The tools this module adds. pi's privacy screen must not put real values back into their input. */
-export const SEALED_TOOLS = new Set(["web_search", "fetch_url"]);
+export const SEALED_TOOLS = new Set(["web_search", "fetch_url", "market_search", "market_inspect", "market_call"]);
 const REATTEST_MS = 10 * 60_000;
 const PAD_BUCKETS = [4096, 16384, 65536, 262144];
 
@@ -52,19 +52,20 @@ export function createSealedTools({ url, compose, boot, base, pccs, session, sec
 		} catch {}
 	};
 
-	async function getLease(secret, signal, force = false) {
+	async function getLease(secret, signal, { force = false, leaseUsd = 0.25, strict = false } = {}) {
 		if (secret.startsWith("tkt2_")) return secret;
-		if (!force && cachedLease && cachedLease.secret === secret && cachedLease.until > Date.now()) return cachedLease.ticket;
+		if (!force && cachedLease && cachedLease.secret === secret && cachedLease.until > Date.now() && (!strict || cachedLease.credit >= leaseUsd)) return cachedLease.ticket;
 		const apiBase = (typeof base === "function" ? base() : base || "http://127.0.0.1:8253").replace(/\/+$/, "");
+		const payload = leaseUsd > 0 ? { lease_usd: leaseUsd, ...(strict ? { strict: true } : {}) } : {};
 		const r = await fetch(`${apiBase}/web/tools/ticket`, {
 			method: "POST",
 			headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
-			body: "{}",
+			body: JSON.stringify(payload),
 			signal: signal ?? AbortSignal.timeout(30_000),
 		});
 		const data = await r.json().catch(() => ({}));
 		if (!r.ok || !data.ticket) throw new Error(data.error?.message ?? data.error ?? `could not obtain a tool lease (HTTP ${r.status})`);
-		cachedLease = { secret, ticket: data.ticket, until: Date.now() + Math.max(60, (data.expires_in ?? 3600) - 300) * 1000 };
+		cachedLease = { secret, ticket: data.ticket, credit: Number(data.credit_usd || 0), until: Date.now() + Math.max(60, (data.expires_in ?? 3600) - 300) * 1000 };
 		return data.ticket;
 	}
 
@@ -129,9 +130,11 @@ export function createSealedTools({ url, compose, boot, base, pccs, session, sec
 			throw new Error(`${name} was not run: the privacy screen isn't working (${e.message}), so nothing goes out.`);
 		}
 		const secret = await session();
-		for (let attempt = 0; attempt < 2; attempt++) {
+		let leaseOpts = {};
+		for (let attempt = 0; attempt < 3; attempt++) {
 			const { key } = await attest(signal);
-			const lease = await getLease(secret, signal, attempt > 0);
+			const lease = await getLease(secret, signal, leaseOpts);
+			leaseOpts = {};
 			const keys = new E2eeSession();
 			const { body } = keys.encryptRequest(key, JSON.stringify({ messages: [{ role: "user", content: padJson({ lease, name, arguments: args }) }] }));
 			const r = await fetch(`${url}/v1/tools/call`, {
@@ -140,15 +143,20 @@ export function createSealedTools({ url, compose, boot, base, pccs, session, sec
 				body,
 				signal: signal ?? AbortSignal.timeout(120_000),
 			});
-			if (r.status === 409 && attempt === 0) {
+			if (r.status === 409 && attempt < 2) {
 				att = undefined;
 				continue;
 			}
-			if (r.status === 401 && attempt === 0) {
+			if (r.status === 401 && attempt < 2) {
 				cachedLease = undefined;
+				leaseOpts = { force: true };
 				continue;
 			}
 			const reply = await r.json().catch(() => ({}));
+			if (r.status === 402 && reply.code === "lease_needed" && name === "market_call" && attempt < 2) {
+				leaseOpts = { force: true, strict: true, leaseUsd: Math.max(0.25, Number(args?.max_cost_usd) || 0.5) };
+				continue;
+			}
 			stats.calls++;
 			if (!r.ok) {
 				stats.failed++;
@@ -213,11 +221,54 @@ export function registerSealedTools(pi, tools) {
 	pi.registerTool({
 		name: "fetch_url",
 		label: "Fetch page (TEE)",
-		description: "Fetch a web page or file over http(s) and return its text. Runs in Obscurify's TEE verified tool VM: the URL is encrypted on this machine to that VM, and the website sees the VM's address, not yours. Public addresses only; up to 40,000 characters.",
+		description: "Fetch a web page or file over https and return its text. Runs in Obscurify's TEE verified tool VM: the URL is encrypted on this machine to that VM, and the website sees the VM's address, not yours. Public addresses only; up to 40,000 characters.",
 		promptSnippet: "Fetch a web page's text (encrypted, run in a TEE verified VM)",
-		parameters: Type.Object({ url: Type.String({ description: "An http or https URL" }) }),
+		parameters: Type.Object({ url: Type.String({ description: "An https URL" }) }),
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			return result("fetch_url", await tools.call("fetch_url", params, signal, ctx));
+		},
+		renderResult,
+	});
+
+	pi.registerTool({
+		name: "market_search",
+		label: "Search paid tools (TEE)",
+		description: "Search Obscurify's paid third-party data and API catalog inside the TEE verified tool VM (free). Returns matching tool ids, descriptions, and prices.",
+		promptSnippet: "Search paid third-party APIs (encrypted, run in a TEE verified VM)",
+		parameters: Type.Object({
+			query: Type.String({ description: "What data or action you need, 1 to 200 characters" }),
+			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
+		}),
+		async execute(_id, params, signal, _onUpdate, ctx) {
+			return result("market_search", await tools.call("market_search", params, signal, ctx));
+		},
+		renderResult,
+	});
+
+	pi.registerTool({
+		name: "market_inspect",
+		label: "Inspect paid tool (TEE)",
+		description: "Inspect a paid tool's input parameters and price inside the TEE verified tool VM (free) before calling market_call.",
+		promptSnippet: "Inspect a paid tool's schema and price (encrypted, run in a TEE verified VM)",
+		parameters: Type.Object({ id: Type.String({ description: "Tool id from market_search (e.g. m:... or t:...)" }) }),
+		async execute(_id, params, signal, _onUpdate, ctx) {
+			return result("market_inspect", await tools.call("market_inspect", params, signal, ctx));
+		},
+		renderResult,
+	});
+
+	pi.registerTool({
+		name: "market_call",
+		label: "Run paid tool (TEE)",
+		description: "Run a paid third-party API inside Obscurify's TEE verified tool VM, billed from an Ed25519 enclave credit lease.",
+		promptSnippet: "Call a paid third-party tool (encrypted, run in a TEE verified VM)",
+		parameters: Type.Object({
+			id: Type.String({ description: "Tool id from market_search" }),
+			input: Type.Optional(Type.Any({ description: "Input object matching market_inspect parameters" })),
+			max_cost_usd: Type.Optional(Type.Number({ description: "Optional ceiling in USD for this call" })),
+		}),
+		async execute(_id, params, signal, _onUpdate, ctx) {
+			return result("market_call", await tools.call("market_call", params, signal, ctx));
 		},
 		renderResult,
 	});
