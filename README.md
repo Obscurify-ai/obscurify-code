@@ -69,7 +69,7 @@ Other pi providers still work, and the privacy screen, sandbox and Tor apply to 
 
 Every model Obscurify runs in an enclave (`e2ee: true` in `/v1/models`) is also listed as `<name>:encrypted` (`glm-5.3-flash:encrypted` for the server's `tee/glm-5.3-flash`; the older `tee/glm-5.3-flash:encrypted` id still works). The plain `tee/…` entry is sent unencrypted, to a host that is merely in an enclave. For every request to an `:encrypted` model, obscurify-code:
 
-1. **Attests.** Asks for the enclave's attestation, bound to a fresh random nonce, and verifies it with [tee-verify](https://github.com/Obscurify-ai/tee-verify). That covers the nonce binding, Intel's DCAP signature on the TDX quote, the measured gateway code, and the release approved on Base. Nothing is sent if any check fails. In practice this takes about 0.7 seconds.
+1. **Attests.** Asks for the enclave's attestation, bound to a fresh random nonce, and verifies it with [tee-verify](https://github.com/Obscurify-ai/tee-verify). That covers the nonce binding, Intel's DCAP signature on the TDX quote, the measured gateway code, and the release approved on Base (looked up through Obscurify's relay at `/tee/release`, so no Base node sees your address; `OBSCURIFY_TEE_BASE_RPC` names your own Base node instead). Nothing is sent if any check fails. In practice this takes about 0.7 seconds.
 2. **Encrypts.** Encrypts every message to the attested key: secp256k1 ECDH, HKDF-SHA256, AES-256-GCM. It refuses to send a request unless every message is only a role and encrypted content, with no `tools` field. A broken encryption step can never fall back to a plain request.
 3. **Decrypts and checks.** Decrypts the reply stream, then fetches the reply's receipt and verifies it. The checks: the enclave's signature, and hashes of the exact bytes sent and received.
    - A receipt that arrives and fails stops encrypted mode for the rest of the run.
@@ -196,6 +196,7 @@ The unlinkable proxy then turns that balance into its own session vouchers. The 
 | `OBSCURIFY_SANDBOX=0/1`, `OBSCURIFY_SANDBOX_NETWORK=1` | Sandbox off or on; network in the sandbox |
 | `OBSCURIFY_SHARE_CONTEXT=1` | Send personal skills and context files |
 | `OBSCURIFY_BASE_URL` | API base, default `https://obscurify.ai/v1` |
+| `OBSCURIFY_TEE_BASE_RPC` | Base node for the encrypted mode's release check (default: Obscurify's relay, `/tee/release`) |
 | `UNLINKABLE_URL`, `UNLINKABLE_BIN` | Where the unlinkable proxy listens (default `http://127.0.0.1:8899`) and which binary to start |
 | `OBSCURIFY_WALLET` | Where `/fund` keeps vouchers (shared with `@obscurify/cli`) |
 

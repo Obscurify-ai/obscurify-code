@@ -76,7 +76,9 @@ export function createSealedTools({ url, compose, boot, base, pccs, session, sec
 		const r = await fetch(`${url}/aci/attestation?nonce=${nonce}`, { signal: signal ?? AbortSignal.timeout(90_000) });
 		const text = await r.text();
 		if (!r.ok) throw new Error(`the tool VM's attestation: HTTP ${r.status}`);
-		const report = await verifyAttestation(text, nonce, pccs, undefined, boot || undefined);
+		// No release check (empty RPC URL): the VM has no app contract on Base, and the compose and boot
+		// pins below are stricter.
+		const report = await verifyAttestation(text, nonce, pccs, "", boot || undefined);
 		const failed = report.checks.filter((c) => c.status !== "pass" && c.id !== "approved_release");
 		const keyset = JSON.parse(text)?.attestation?.workload_keyset;
 		const key = keyset?.e2ee_public_keys?.find((k) => k.algo === "secp256k1-aes-256-gcm-hkdf-sha256")?.public_key?.toLowerCase();

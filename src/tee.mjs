@@ -75,6 +75,9 @@ function findEventEnd(buf, from = 0) {
  * @param o.onReport ({ kind: "attestation"|"receipt", ok, detail, model }) => void
  */
 export function createTeeRoute({ origin, catalogue, onReport, auditFile, receiptBackoffMs = (i) => Math.min(2000 * i, 8000), verifier } = {}) {
+	// The release check (approved_release) asks Base through Obscurify's relay, so no Base node sees
+	// this machine; OBSCURIFY_TEE_BASE_RPC names a Base node of your own instead.
+	const releaseRpc = () => process.env.OBSCURIFY_TEE_BASE_RPC || `${origin()}/tee/release`;
 	let stopped; // set when a receipt fails: no more encrypted requests this run
 	let callSeq = 0;
 	const stats = { attested: 0, receipts: 0, receiptsOk: 0, unchecked: 0, pending: 0, lastRelease: undefined };
@@ -98,7 +101,7 @@ export function createTeeRoute({ origin, catalogue, onReport, auditFile, receipt
 		const r = await fetch(`${origin()}/v1/tee/attestation?model=${encodeURIComponent(model)}&nonce=${nonce}`, { headers: { authorization: auth }, signal: AbortSignal.timeout(120_000) });
 		const text = await r.text();
 		if (!r.ok) throw new Error(`TEE attestation for ${model}: HTTP ${r.status} ${text.slice(0, 200)}`);
-		const report = await checkAttest(text, nonce, `${origin()}/tee/pccs`, undefined);
+		const report = await checkAttest(text, nonce, `${origin()}/tee/pccs`, releaseRpc());
 		const status = Object.fromEntries(report.checks.map((c) => [c.id, c.status]));
 		const failed = report.checks.filter(isFailedCheck);
 		if (!report.verified || failed.length || !report.e2ee_public_key) {
@@ -147,7 +150,7 @@ export function createTeeRoute({ origin, catalogue, onReport, auditFile, receipt
 				onReport?.({ kind: "receipt", ok: null, model, id: receiptId, detail: lastErr });
 				return;
 			}
-			const rep = await checkReply(raw, receipt, att.text, att.nonce, `${origin()}/tee/pccs`, undefined, plain);
+			const rep = await checkReply(raw, receipt, att.text, att.nonce, `${origin()}/tee/pccs`, releaseRpc(), plain);
 			const bad = rep.checks.filter(isFailedCheck);
 			stats.receipts++;
 			if (!rep.verified || bad.length) throw new Error(bad.map((c) => `${c.label ?? c.id}: ${c.detail ?? c.status}`).join("; ") || "not verified");
