@@ -1,18 +1,18 @@
-// Sealed tools: web_search and fetch_url, run in Obscurify's own confidential VM (Intel TDX,
-// Phala Cloud) instead of on this machine or on Obscurify's server.
+// Sealed tools: web_search, fetch_url, market_search, market_inspect, and market_call, run in
+// Obscurify's own confidential VM (Intel TDX, Phala Cloud) instead of on this machine or on
+// Obscurify's server.
 //
 // For every call this module
-//   1. checks the VM's attestation, bound to a fresh nonce (tee-verify, the same checks as for an
-//      encrypted model: nonce binding, Intel DCAP, the measured compose), and that the measured
-//      compose is the one pinned here (OBSCURIFY_SEALED_TOOLS_COMPOSE): any other VM, even a
-//      genuine one, gets nothing;
-//   2. encrypts the call (tool name and arguments) to the key the attestation names;
-//   3. pays with a private session's secret (the unlinkable proxy's helper session), so the
-//      VM bills a session, never an account;
-//   4. decrypts the result, which the VM encrypted to this call's own key.
-// Obscurify's server learns only that a session used a tool, and which tool. The query, the URL
-// and the page never leave the VM unencrypted; the search provider or the website sees the
-// request, from the VM's address, not this machine's.
+//   1. checks the VM's attestation, bound to a fresh nonce (tee-verify: nonce binding, Intel DCAP,
+//      measured compose hash, and pinned guest OS boot registers MRTD + RTMR0..2): any other VM,
+//      even a genuine one, gets nothing;
+//   2. pads {lease, name, arguments, request_id?} to a fixed byte bucket and encrypts it to the
+//      key the attestation names, with no Authorization header;
+//   3. authorizes with an Ed25519 tool lease signed by Obscurify on the unlinkable proxy's helper
+//      session (verified in enclave RAM with zero callbacks for free tools, and aggregated batch
+//      settlement for paid marketplace calls);
+//   4. decrypts the padded result, after outbound HTTPS + DoH left the enclave over userspace
+//      WireGuard egress.
 //
 // A web tool sends its arguments to the internet, so they keep the privacy screen's placeholders:
 // the tool_call hook doesn't put real values back for these tools (SEALED_TOOLS). This module
@@ -55,7 +55,7 @@ export function createSealedTools({ url, compose, boot, base, pccs, session, sec
 	async function getLease(secret, signal, { force = false, leaseUsd = 0.25, strict = false } = {}) {
 		if (secret.startsWith("tkt2_")) return secret;
 		if (!force && cachedLease && cachedLease.secret === secret && cachedLease.until > Date.now() && (!strict || cachedLease.credit >= leaseUsd)) return cachedLease.ticket;
-		const apiBase = (typeof base === "function" ? base() : base || "http://127.0.0.1:8253").replace(/\/+$/, "");
+		const apiBase = (typeof base === "function" ? base() : base || "https://obscurify.ai").replace(/\/+$/, "");
 		const payload = leaseUsd > 0 ? { lease_usd: leaseUsd, ...(strict ? { strict: true } : {}) } : {};
 		const r = await fetch(`${apiBase}/web/tools/ticket`, {
 			method: "POST",
@@ -274,17 +274,24 @@ export function registerSealedTools(pi, tools) {
 	});
 }
 
+const DEFAULT_SEALED_TOOLS_URL = "https://2f8529d5f8deaa823b88262719630eddad540043-8095.dstack-pha1-prod9.phala.network";
+const DEFAULT_SEALED_TOOLS_COMPOSE = "633b4353cf739f0744ae3618308c9cbe1c517d9da0bde1f1c2140c1446906a01";
+const DEFAULT_SEALED_TOOLS_BOOT = "5116a21bf8d014d61cfbbfa57ed567336731447d45139cde3102515ec9d38905";
+
 /**
- * The sealed tools, when OBSCURIFY_SEALED_TOOLS_URL and OBSCURIFY_SEALED_TOOLS_COMPOSE are set:
+ * The sealed tools, pinned by default on obscurify.ai (or overridden via OBSCURIFY_SEALED_TOOLS_URL,
+ * OBSCURIFY_SEALED_TOOLS_COMPOSE, OBSCURIFY_SEALED_TOOLS_BOOT; set OBSCURIFY_SEALED_TOOLS_URL="" to disable):
  * registered on `pi`, paid by the unlinkable proxy's helper session (or OBSCURIFY_SEALED_SESSION).
  */
 export function sealedToolsFromEnv(pi, { origin, proxyUrl, secrets, screen, auditFile, onChange }) {
-	const url = process.env.OBSCURIFY_SEALED_TOOLS_URL?.replace(/\/+$/, "");
+	const resolvedOrigin = (typeof origin === "function" ? origin() : origin || "").replace(/\/+$/, "");
+	const useDefault = process.env.OBSCURIFY_SEALED_TOOLS_URL === undefined && resolvedOrigin === "https://obscurify.ai";
+	const url = (useDefault ? DEFAULT_SEALED_TOOLS_URL : process.env.OBSCURIFY_SEALED_TOOLS_URL)?.replace(/\/+$/, "");
 	if (!url) return undefined;
 	const tools = createSealedTools({
 		url,
-		compose: process.env.OBSCURIFY_SEALED_TOOLS_COMPOSE,
-		boot: process.env.OBSCURIFY_SEALED_TOOLS_BOOT,
+		compose: process.env.OBSCURIFY_SEALED_TOOLS_COMPOSE ?? (useDefault ? DEFAULT_SEALED_TOOLS_COMPOSE : undefined),
+		boot: process.env.OBSCURIFY_SEALED_TOOLS_BOOT ?? (useDefault ? DEFAULT_SEALED_TOOLS_BOOT : undefined),
 		base: origin,
 		pccs: `${typeof origin === "function" ? origin() : origin}/tee/pccs`,
 		secrets,
