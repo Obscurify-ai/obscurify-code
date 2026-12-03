@@ -191,10 +191,11 @@ export async function ensureProxy(apiKey, { tor, socks, walletDir } = {}) {
 		child.unref();
 	});
 	if (!ok) return "missing";
+	const delays = [15, 25, 40, 80, 150];
 	for (let i = 0; i < 20; i++) {
+		await new Promise((r) => setTimeout(r, delays[i] ?? 250));
 		const st = await proxyStatus(url);
 		if (st) return st.server?.replace(/\/+$/, "") === want ? "started" : "wrong-server";
-		await new Promise((r) => setTimeout(r, 250));
 	}
 	return "unreachable";
 }

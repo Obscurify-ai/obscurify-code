@@ -396,6 +396,13 @@ export default function obscurify(pi) {
 		else if (state === "unreachable") notify("unlinkable-inference started but isn't answering on its port yet.", "warning");
 	};
 
+	const gitRootCache = new Map();
+	let proxyReady = Promise.resolve();
+	const kickProxy = (ctx) => {
+		const p = startProxy(ctx).then(() => refreshCatalogue(ctx), () => refreshCatalogue(ctx));
+		proxyReady = p;
+		return p;
+	};
 	pi.on("session_start", async (_event, ctx) => {
 		shutdownDone = false;
 		latestCtx = ctx;
@@ -422,9 +429,7 @@ export default function obscurify(pi) {
 			// Only when it blocks something; otherwise the footer (and the app's privacy line) says so.
 			if (S.sandboxExplicit) notify("The sandbox needs bubblewrap (bwrap), which isn't here, so the model's shell commands are refused. Install it, or /sandbox off.", "warning");
 		}
-		await startProxy(ctx);
-		// The footer's ZDR comes from the live catalogue; redraw once it's in (after flags + proxy are ready).
-		refreshCatalogue(ctx);
+		kickProxy(ctx);
 		if (ctx.hasUI && ctx.model?.provider?.startsWith("obscurify")) {
 			const key = await ctx.modelRegistry.getApiKeyForProvider(ctx.model.provider).catch(() => undefined);
 			if (!key) notify("No Obscurify API key yet. Make an account with `npx -y @obscurify/cli signup` (no email), then /login or set OBSCURIFY_API_KEY. Or pay privately first: /fund.", "warning");
@@ -442,25 +447,32 @@ export default function obscurify(pi) {
 	pi.on("model_select", async (_event, ctx) => {
 		latestCtx = ctx;
 		status(ctx);
-		await startProxy(ctx);
-		refreshCatalogue(ctx);
+		kickProxy(ctx);
 	});
 
 	// Personal context stays home: drop skills and context files that live outside the project
 	// (except those that come with installed pi packages) from the system prompt.
-	pi.on("before_agent_start", (event, ctx) => {
-		if (S.shareContext) return;
-		const o = event.systemPromptOptions;
-		if (!o) return;
-		const root = git(ctx.cwd, "rev-parse", "--show-toplevel") || ctx.cwd;
-		if (Array.isArray(o.skills)) {
-			const keep = o.skills.filter((s) => !personal(s.filePath, root));
-			o.skills.splice(0, o.skills.length, ...keep);
+	pi.on("before_agent_start", async (event, ctx) => {
+		if (!S.shareContext) {
+			const o = event.systemPromptOptions;
+			if (o) {
+				let root = gitRootCache.get(ctx.cwd);
+				if (root === undefined) {
+					root = git(ctx.cwd, "rev-parse", "--show-toplevel") || ctx.cwd;
+					if (gitRootCache.size >= 64) gitRootCache.clear();
+					gitRootCache.set(ctx.cwd, root);
+				}
+				if (Array.isArray(o.skills)) {
+					const keep = o.skills.filter((s) => !personal(s.filePath, root));
+					o.skills.splice(0, o.skills.length, ...keep);
+				}
+				if (Array.isArray(o.contextFiles)) {
+					const keep = o.contextFiles.filter((c) => !personal(c.path, root));
+					o.contextFiles.splice(0, o.contextFiles.length, ...keep);
+				}
+			}
 		}
-		if (Array.isArray(o.contextFiles)) {
-			const keep = o.contextFiles.filter((c) => !personal(c.path, root));
-			o.contextFiles.splice(0, o.contextFiles.length, ...keep);
-		}
+		if (sameProxyOrigin(ctx.model?.baseUrl ?? "", PROXY_URL)) await proxyReady;
 	});
 
 	pi.on("before_provider_headers", (event) => {

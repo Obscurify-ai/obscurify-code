@@ -76,12 +76,14 @@ export function installEdge() {
 			}
 			if (!sealed && edge.redact && parsed) {
 				const redacted = edge.redact(parsed);
-				const out = JSON.stringify(redacted);
-				if (out !== JSON.stringify(parsed)) {
-					body = out;
-					headers.delete("content-length");
+				if (redacted !== parsed) {
+					const out = JSON.stringify(redacted);
+					if (out !== JSON.stringify(parsed)) {
+						body = out;
+						headers.delete("content-length");
+					}
+					parsed = redacted;
 				}
-				parsed = redacted;
 			}
 			// An in-process route logs what it really sends itself (through this edge again).
 			if (!route) {

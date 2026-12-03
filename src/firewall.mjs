@@ -53,9 +53,10 @@ const BEARER_HEADER = /(?<=\bAuthorization\s*:\s*Bearer\s+)[A-Za-z0-9._~+/=-]{16
 // "..."`) or a whole `NAME=value` / `name: value` line as in .env and YAML files. Expressions
 // (`token = getAccessToken(code)`) are code, not values, and are left alone.
 const SECRET_WORD = "(?:secret|token|passw(?:or)?d|passwd|api_?key|apikey|private_?key|access_?key|auth(?:orization)?|cookie|session_?key|dsn|database_?url|webhook|credential|mnemonic|seed_?phrase)";
-const QUOTED = new RegExp(`\\b[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*["']?\\s*[:=]\\s*(["'\`])([^"'\`\\s]{8,})\\1`, "gi");
-const MNEMONIC = new RegExp(`\\b[A-Za-z0-9_.-]*(?:mnemonic|seed_?phrase)[A-Za-z0-9_.-]*["']?\\s*[:=]\\s*(["'\`])([a-z]{2,}(?:\\s+[a-z]{2,}){5,})\\1`, "gi");
-const LINE = new RegExp(`^(\\s*(?:export\\s+)?[A-Za-z0-9_.-]*${SECRET_WORD}[A-Za-z0-9_.-]*\\s*[:=]\\s*)([^\\s"'\`]{8,})(?:[ \\t]+#.*)?[ \\t]*$`, "gim");
+const HAS_SECRET_WORD = new RegExp(SECRET_WORD, "i");
+const QUOTED = new RegExp(`(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,96}${SECRET_WORD}[A-Za-z0-9_.-]{0,96}["']?\\s*[:=]\\s*(["'\`])([^"'\`\\s]{8,})\\1`, "gi");
+const MNEMONIC = new RegExp(`(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,96}(?:mnemonic|seed_?phrase)[A-Za-z0-9_.-]{0,96}["']?\\s*[:=]\\s*(["'\`])([a-z]{2,}(?:\\s+[a-z]{2,}){5,})\\1`, "gi");
+const LINE = new RegExp(`^(\\s*(?:export\\s+)?[A-Za-z0-9_.-]{0,96}${SECRET_WORD}[A-Za-z0-9_.-]{0,96}\\s*[:=]\\s*)([^\\s"'\`]{8,})(?:[ \\t]+#.*)?[ \\t]*$`, "gim");
 
 // Payload fields that are opaque to us: ids, signatures, encrypted reasoning, base64 data.
 // Rewriting them corrupts the request.
@@ -119,6 +120,20 @@ export class Firewall {
 		this.wordSwaps = this.wordSwaps.map(([r, f, k]) => [new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(r)}(?![A-Za-z0-9_])`, "g"), f, k]);
 		// Only persist placeholders discovered dynamically during redaction (secrets.json, code tokens, etc.).
 		this.onBack = onBack;
+		this.redactCache = new Map();
+		this.redactCacheChars = 0;
+	}
+
+	_cachePut(k, v) {
+		if (k.length > 200_000 || this.redactCache.has(k)) return;
+		this.redactCache.set(k, v);
+		this.redactCacheChars += k.length;
+		while (this.redactCache.size > 8192 || this.redactCacheChars > 16_000_000) {
+			const oldest = this.redactCache.keys().next().value;
+			if (oldest === undefined) break;
+			this.redactCache.delete(oldest);
+			this.redactCacheChars -= oldest.length;
+		}
 	}
 
 	placeholder(secret) {
@@ -145,6 +160,10 @@ export class Firewall {
 	/** Rewrites one string as the provider should see it. */
 	redact(text, { count = true } = {}) {
 		if (typeof text !== "string" || text.length < 3) return text;
+		if (count) {
+			const hit = this.redactCache.get(text);
+			if (hit !== undefined) return hit;
+		}
 		let out = text;
 		// Replace git remotes before token patterns so a remote with an embedded token doesn't leak the repo URL.
 		for (const [real, fake, kind] of this.remoteSwaps) {
@@ -173,21 +192,23 @@ export class Firewall {
 			this.count("secret", m, count);
 			return this.placeholder(m);
 		});
-		out = out.replace(QUOTED, (m, quote, value) => {
-			if (!looksSecret(value, true)) return m;
-			this.count("secret", value, count);
-			return m.slice(0, m.length - value.length - 1) + this.placeholder(value) + quote;
-		});
-		out = out.replace(MNEMONIC, (m, quote, value) => {
-			if (value.includes(PREFIX)) return m;
-			this.count("secret", value, count);
-			return m.slice(0, m.length - value.length - 1) + this.placeholder(value) + quote;
-		});
-		out = out.replace(LINE, (m, head, value) => {
-			if (!looksSecret(value, true)) return m;
-			this.count("secret", value, count);
-			return head + this.placeholder(value) + m.slice(head.length + value.length);
-		});
+		if (HAS_SECRET_WORD.test(out)) {
+			out = out.replace(QUOTED, (m, quote, value) => {
+				if (!looksSecret(value, true)) return m;
+				this.count("secret", value, count);
+				return m.slice(0, m.length - value.length - 1) + this.placeholder(value) + quote;
+			});
+			out = out.replace(MNEMONIC, (m, quote, value) => {
+				if (value.includes(PREFIX)) return m;
+				this.count("secret", value, count);
+				return m.slice(0, m.length - value.length - 1) + this.placeholder(value) + quote;
+			});
+			out = out.replace(LINE, (m, head, value) => {
+				if (!looksSecret(value, true)) return m;
+				this.count("secret", value, count);
+				return head + this.placeholder(value) + m.slice(head.length + value.length);
+			});
+		}
 		for (const [real, fake, kind] of this.swaps) {
 			if (out.includes(real)) {
 				out = out.split(real).join(fake);
@@ -207,6 +228,10 @@ export class Firewall {
 				this.count(kind, m, count);
 				return fake;
 			});
+		}
+		if (count) {
+			this._cachePut(text, out);
+			if (out !== text) this._cachePut(out, out);
 		}
 		return out;
 	}
@@ -272,16 +297,27 @@ export class Firewall {
 
 	walk(value, fn, key, inToolInput = false) {
 		if (typeof value === "string") return !inToolInput && key !== undefined && OPAQUE_KEYS.has(key) ? value : fn(value, key);
-		if (Array.isArray(value)) return value.map((v) => this.walk(v, fn, inToolInput ? key : undefined, inToolInput));
+		if (Array.isArray(value)) {
+			let changed = false;
+			const out = value.map((v) => {
+				const next = this.walk(v, fn, inToolInput ? key : undefined, inToolInput);
+				if (next !== v) changed = true;
+				return next;
+			});
+			return changed ? out : value;
+		}
 		if (value && typeof value === "object") {
+			let changed = false;
 			const out = {};
 			const isAnthropicToolUse = value.type === "tool_use";
 			const isGeminiFnCall = key === "functionCall";
 			for (const [k, v] of Object.entries(value)) {
 				const nextInTool = inToolInput || (isAnthropicToolUse && k === "input") || (isGeminiFnCall && k === "args");
-				out[k] = !nextInTool && OPAQUE_KEYS.has(k) && typeof v === "string" ? v : this.walk(v, fn, k, nextInTool);
+				const next = !nextInTool && OPAQUE_KEYS.has(k) && typeof v === "string" ? v : this.walk(v, fn, k, nextInTool);
+				if (next !== v) changed = true;
+				out[k] = next;
 			}
-			return out;
+			return changed ? out : value;
 		}
 		return value;
 	}
