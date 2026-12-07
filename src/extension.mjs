@@ -507,7 +507,8 @@ export default function obscurify(pi) {
 	// and with the sandbox on, file tools may only touch the project.
 	pi.on("tool_call", (event, ctx) => {
 		// Web tools send their input to the internet: it keeps the screen's placeholders.
-		if (S.firewall && !SEALED_TOOLS.has(event.toolName)) firewall(ctx).rehydrateInput(event.input);
+		// After /privacy off, placeholders already in the conversation still come back real.
+		if ((S.firewall || fw) && !SEALED_TOOLS.has(event.toolName)) firewall(ctx).rehydrateInput(event.input);
 		if (S.sandbox && sandboxAvailable()) {
 			const realCwd = resolveReal(ctx.cwd);
 			const realHome = resolveReal(homedir());
@@ -679,10 +680,20 @@ export default function obscurify(pi) {
 	});
 
 	pi.registerCommand("privacy", {
-		description: "What the provider sees: route, encryption, privacy screen, sandbox, Tor and what's sent with every request",
-		getArgumentCompletions: (p) => ["share-context on", "share-context off", "share-context on default", "share-context off default"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
+		description: "What the provider sees (route, encryption, privacy screen, sandbox, Tor); on | off toggles the privacy screen (add \"default\" for new sessions too)",
+		getArgumentCompletions: (p) => ["on", "off", "on default", "off default", "share-context on", "share-context off", "share-context on default", "share-context off default"].filter((x) => x.startsWith(p)).map((x) => ({ value: x, label: x })),
 		handler: async (args, ctx) => {
-			const { a, keep } = toggle(args);
+			const { a, keep, scope } = toggle(args);
+			if (a === "on" || a === "off") {
+				S.firewall = a === "on";
+				edge.required = S.firewall;
+				if (!S.firewall) edge.redact = undefined;
+				if (keep) save({ privacyScreen: S.firewall });
+				if (S.firewall) firewall(ctx);
+				status(ctx);
+				ctx.ui.notify(`Privacy screen ${S.firewall ? "on" : "OFF: secrets, paths and identity go to the provider as they are"} for ${scope}.`, S.firewall ? "info" : "warning");
+				return;
+			}
 			if (a === "share-context on" || a === "share-context off") {
 				S.shareContext = a.endsWith("on");
 				if (keep) save({ shareContext: S.shareContext });
@@ -703,7 +714,7 @@ export default function obscurify(pi) {
 			ctx.ui.notify(
 				[
 					`Route: ${privacyLabel(ctx.model)}${String(ctx.model?.baseUrl ?? "").startsWith(TEE_BASE) && teeLine() ? ` · ${teeLine()}` : ""}`,
-					`Privacy screen: ${S.firewall ? "on" : "OFF (OBSCURIFY_CODE_PRIVACY_SCREEN)"}. The provider sees this project and your home folder under stand-in names (obscured/project, obscured/home).`,
+					`Privacy screen: ${S.firewall ? "on (/privacy off to send secrets as they are)" : "OFF (/privacy on to turn it back on)"}. The provider sees this project and your home folder under stand-in names (obscured/project, obscured/home).`,
 					`Known secret values: ${f.known.length} (from the environment and .env files)`,
 					`Hidden so far:\n${hidden}`,
 					`Tor: ${S.tor ? `on (${S.torProxy})` : "off"} · ${sandboxState()}`,

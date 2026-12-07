@@ -118,7 +118,7 @@ It covers the whole request: tool results, bash output, file contents, your mess
 - **pi's payload hook**
 - **the process's `fetch`**, which catches model calls pi doesn't send through that hook, such as compaction summaries
 
-It fails closed: if the privacy screen can't start, model requests are refused, not sent unredacted.
+It fails closed: if the privacy screen can't start, model requests are refused, not sent unredacted. To turn it off, `/privacy off` (this session) or `/privacy off default` (new sessions too); `/privacy on` brings it back.
 
 **Translated back.** Placeholders in tool calls are restored before the calls run:
 - `edit` on `/obscured/project/config.js` replacing `OBSC_SECRET_…` writes the real secret into the real file
@@ -179,7 +179,7 @@ The unlinkable proxy then turns that balance into its own session vouchers. The 
 
 | | |
 |---|---|
-| `/privacy` | The route, encryption, privacy screen counts (never values), Tor, the sandbox, and the context that is loaded or kept home. `share-context on|off` |
+| `/privacy` | The route, encryption, privacy screen counts (never values), Tor, the sandbox, and the context that is loaded or kept home. `on|off` toggles the privacy screen; `share-context on|off`. Add `default` to keep the choice for new sessions. |
 | `/wire [n]` | The last *n* model requests exactly as they left the process: URL, headers and body. For encrypted models, the sealed request. `/wire save` writes them to a file |
 | `/tor` | `on`, `off`, `check` |
 | `/sandbox` | `on`, `off`, `net on`, `net off` |

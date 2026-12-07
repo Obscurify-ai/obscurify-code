@@ -155,7 +155,8 @@ async function run(args, commands, traceFile, opts = {}) {
 		const id = `c${i}`;
 		abortWhen = cmd.abortWhen;
 		delete cmd.abortWhen;
-		const done = cmd.type === "prompt" ? waitFor((e) => e.type === "agent_settled") : waitFor((e) => e.type === "response" && e.id === id, 120000);
+		// A slash command runs without an agent turn, so it never settles: wait for its response.
+		const done = cmd.type === "prompt" && !cmd.message.startsWith("/") ? waitFor((e) => e.type === "agent_settled") : waitFor((e) => e.type === "response" && e.id === id, 120000);
 		child.stdin.write(`${JSON.stringify({ id, ...cmd })}\n`);
 		const r = await done;
 		if (r.type === "response" && !r.success) throw new Error(`${cmd.type} failed: ${r.error}`);
@@ -365,6 +366,21 @@ try {
 	check(!!said, `the user is told why (${said ?? "nothing said"})`);
 	rmSync(keyFile, { recursive: true });
 	renameSync(`${keyFile}.bak`, keyFile);
+
+	// /privacy off|on toggles the screen; "default" keeps the choice for new sessions.
+	const sentWith = (tag) => readFileSync(record, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((r) => r.raw.includes(tag));
+	const pw = CANARY.dbPassword;
+	await run([], [{ type: "prompt", message: "/privacy off default" }, { type: "prompt", message: `PRIVTEST-A the password is ${pw}` }], join(root, "trace-priv-a"));
+	const offReqs = sentWith("PRIVTEST-A");
+	check(offReqs.length > 0 && offReqs.every((r) => r.raw.includes(pw)), `/privacy off sends secrets as they are (${offReqs.length} requests)`);
+	await run([], [{ type: "prompt", message: `PRIVTEST-B the password is ${pw}` }], join(root, "trace-priv-b"));
+	const keptReqs = sentWith("PRIVTEST-B");
+	check(keptReqs.length > 0 && keptReqs.every((r) => r.raw.includes(pw)), "/privacy off default carries into a new session");
+	await run([], [{ type: "prompt", message: "/privacy on default" }, { type: "prompt", message: `PRIVTEST-C the password is ${pw}` }], join(root, "trace-priv-c"));
+	const onReqs = sentWith("PRIVTEST-C");
+	check(onReqs.length > 0 && onReqs.every((r) => !r.raw.includes(pw) && /OBSC_SECRET_[0-9a-f]{12}/.test(r.raw)), "/privacy on screens secrets again");
+	const saved = JSON.parse(readFileSync(join(agentDir, "obscurify-code", "settings.json"), "utf8"));
+	check(saved.privacyScreen === true, `the choice is saved (privacyScreen: ${saved.privacyScreen})`);
 } catch (e) {
 	failures.push(String(e?.stack ?? e));
 	console.error(e);

@@ -19,6 +19,8 @@ const DEFAULTS = {
 	// Skills and context files that describe you rather than the project (~/.agents/skills, your
 	// pi skills and AGENTS.md, AGENTS.md files above the project) stay home unless this is on.
 	shareContext: false,
+	// Secrets, paths and identity swapped for stand-ins before a request leaves (/privacy on|off).
+	privacyScreen: true,
 };
 
 const file = () => join(ownDir(), "settings.json");
@@ -43,7 +45,7 @@ export function load() {
 	s.sandbox = bool(env.OBSCURIFY_SANDBOX) ?? s.sandbox;
 	s.sandboxNetwork = bool(env.OBSCURIFY_SANDBOX_NETWORK) ?? s.sandboxNetwork;
 	s.shareContext = bool(env.OBSCURIFY_SHARE_CONTEXT) ?? s.shareContext;
-	s.firewall = bool(env.OBSCURIFY_CODE_PRIVACY_SCREEN) ?? bool(env.OBSCURIFY_CODE_FIREWALL) ?? true; // the privacy screen (old name: firewall)
+	s.firewall = bool(env.OBSCURIFY_CODE_PRIVACY_SCREEN) ?? bool(env.OBSCURIFY_CODE_FIREWALL) ?? s.privacyScreen !== false; // the privacy screen (old name: firewall)
 	return s;
 }
 

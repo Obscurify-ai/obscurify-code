@@ -72,7 +72,7 @@ export function installEdge() {
 			}
 			// Fail closed: with the privacy screen on, no model request leaves without it.
 			if (edge.required && !sealed && !edge.redact) {
-				throw new Error("obscurify-code: the privacy screen isn't ready (see the error above), so this request was not sent. OBSCURIFY_CODE_PRIVACY_SCREEN=0 sends without it.");
+				throw new Error("obscurify-code: the privacy screen isn't ready (see the error above), so this request was not sent. /privacy off (or OBSCURIFY_CODE_PRIVACY_SCREEN=0) sends without it.");
 			}
 			if (!sealed && edge.redact && parsed) {
 				const redacted = edge.redact(parsed);
